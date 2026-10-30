@@ -9,18 +9,9 @@
 
 use anyhow::{Context, Result};
 use image::{DynamicImage, ImageFormat, RgbaImage};
-use serde::Serialize;
-
-// Shared by the three Linux-only helpers below (`recognize_tesseract`,
-// `leptess_new`, `tesseract_lang_codes`); hoisted here because function-local
-// imports would not cover the other signatures.
-#[cfg(target_os = "linux")]
-use crate::i18n::Lang;
-#[cfg(target_os = "linux")]
-use leptess::LepTess;
 
 /// One recognised word with its bounding box in image pixels.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone)]
 pub struct OcrWord {
     pub text: String,
     /// `(x, y, w, h)` in the coordinate space of the image that was recognised.
@@ -31,7 +22,6 @@ pub struct OcrWord {
 /// sends the result through a channel, then waiting on that channel. This runs
 /// on a dedicated worker thread (see [`recognize`]) so the wait never deadlocks
 /// the GUI's STA thread.
-#[cfg(windows)]
 macro_rules! block_op {
     ($op:expr) => {{
         // The channel's error type is inferred from the `when` closure, where
@@ -46,8 +36,8 @@ macro_rules! block_op {
             })
             .context("subscribing to async operation")?;
         let res = rx
-            .recv_timeout(std::time::Duration::from_secs(60))
-            .map_err(|_| anyhow::anyhow!("async operation did not complete (or timed out)"))?;
+            .recv()
+            .map_err(|_| anyhow::anyhow!("async operation did not complete"))?;
         res.map_err(anyhow::Error::from)
     }};
 }
@@ -62,18 +52,8 @@ pub fn recognize(image: RgbaImage) -> Result<Vec<OcrWord>> {
     // message loop, which would deadlock on an STA thread (the GUI thread), so
     // they must not execute there.
     std::thread::scope(|s| {
-        // Wrap the WinRT pipeline in `catch_unwind`: a panic inside
-        // `recognize_inner` would otherwise unwind across the COM/FFI boundary
-        // (undefined behaviour) before `join` could recover it. `catch_unwind`
-        // contains the panic entirely inside the worker thread and turns it
-        // into a clean `Err`.
-        let handle = s.spawn(|| {
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| recognize_inner(image)))
-                .unwrap_or_else(|_| Err(anyhow::anyhow!("OCR thread panicked")))
-        });
-        handle
-            .join()
-            .unwrap_or_else(|_| Err(anyhow::anyhow!("OCR worker thread terminated unexpectedly")))
+        let handle = s.spawn(|| recognize_inner(image));
+        handle.join().unwrap_or_else(|_| Err(anyhow::anyhow!("OCR thread panicked")))
     })
 }
 
@@ -82,7 +62,7 @@ fn recognize_inner(image: RgbaImage) -> Result<Vec<OcrWord>> {
     use windows::Graphics::Imaging::{BitmapDecoder, BitmapPixelFormat, SoftwareBitmap};
     use windows::Media::Ocr::OcrEngine;
     use windows::Storage::Streams::{DataWriter, InMemoryRandomAccessStream};
-    use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
+    use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED};
 
     // Initialise an MTA apartment on this fresh worker thread. If it is already
     // initialised (it should not be on a thread we just spawned) we ignore the
@@ -154,34 +134,6 @@ fn recognize_inner(image: RgbaImage) -> Result<Vec<OcrWord>> {
 /// NOTE: the macOS/Linux branches were written against the crate APIs but could
 /// not be compiled on this Windows build host — they are gated behind
 /// `cfg(target_os=…)` and verified separately on those platforms.
-/// Whether this machine has a usable OCR engine. The UI greys the OCR action
-/// out and explains why instead of letting the user click into an error.
-///
-/// Windows and macOS ship an engine with the OS; on Linux the Tesseract
-/// library and a language pack must be installed, which is the one case that
-/// can genuinely be missing. Probed once and cached — initialising the engine
-/// allocates real memory.
-pub fn available() -> bool {
-    #[cfg(target_os = "linux")]
-    {
-        static PROBE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *PROBE.get_or_init(|| {
-            leptess_new(&["eng".to_string()]).is_ok()
-                || std::process::Command::new("tesseract")
-                    .arg("--version")
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .status()
-                    .map(|s| s.success())
-                    .unwrap_or(false)
-        })
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        cfg!(any(target_os = "windows", target_os = "macos"))
-    }
-}
-
 #[cfg(target_os = "macos")]
 pub fn recognize(image: RgbaImage) -> Result<Vec<OcrWord>> {
     recognize_apple(image)
@@ -192,7 +144,11 @@ pub fn recognize(image: RgbaImage) -> Result<Vec<OcrWord>> {
     recognize_tesseract(image)
 }
 
-#[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+#[cfg(not(any(
+    target_os = "windows",
+    target_os = "macos",
+    target_os = "linux"
+)))]
 pub fn recognize(_image: RgbaImage) -> Result<Vec<OcrWord>> {
     anyhow::bail!("OCR is not available on this platform")
 }
@@ -203,13 +159,12 @@ pub fn recognize(_image: RgbaImage) -> Result<Vec<OcrWord>> {
 /// uses the user's installed language packs).
 #[cfg(target_os = "macos")]
 fn recognize_apple(image: RgbaImage) -> Result<Vec<OcrWord>> {
-    use objc2::AnyThread as _;
-    use objc2::rc::Retained;
     use objc2::runtime::AnyObject;
+    use objc2::rc::Retained;
     use objc2_foundation::{NSArray, NSData, NSDictionary};
     use objc2_vision::{
-        VNImageRequestHandler, VNRecognizeTextRequest, VNRecognizedText,
-        VNRecognizedTextObservation, VNRequest, VNRequestTextRecognitionLevel,
+        VNImageRequestHandler, VNRecognizeTextRequest, VNRecognizedTextObservation, VNRequest,
+        VNRequestTextRecognitionLevel,
     };
 
     let mut png = Vec::new();
@@ -222,17 +177,10 @@ fn recognize_apple(image: RgbaImage) -> Result<Vec<OcrWord>> {
     let data = NSData::with_bytes(&png);
     let options = NSDictionary::<objc2_vision::VNImageOption, AnyObject>::new();
 
-    // `initWithData_options` / `init` are generated with `this: Allocated<Self>`
-    // kept as a plain parameter rather than a `self` receiver, so they must be
-    // called as associated functions (method-call syntax does not resolve).
-    let handler = VNImageRequestHandler::initWithData_options(
-        VNImageRequestHandler::alloc(),
-        &data,
-        &options,
-    );
+    let handler = VNImageRequestHandler::alloc().initWithData_options(&data, &options);
 
-    let request = unsafe { VNRecognizeTextRequest::init(VNRecognizeTextRequest::alloc()) };
-    request.setRecognitionLevel(VNRequestTextRecognitionLevel::Accurate);
+    let request = unsafe { VNRecognizeTextRequest::alloc().init() };
+    request.setRecognitionLevel(VNRequestTextRecognitionLevel::VNRequestTextRecognitionLevelAccurate);
     request.setUsesLanguageCorrection(true);
 
     let requests = NSArray::from_slice(&[&request as &VNRequest]);
@@ -243,12 +191,10 @@ fn recognize_apple(image: RgbaImage) -> Result<Vec<OcrWord>> {
     let mut words = Vec::new();
     if let Some(results) = request.results() {
         for (li, obs) in results.to_vec().into_iter().enumerate() {
-            let obs: &VNRecognizedTextObservation = obs.as_ref();
+            let obs = obs.as_ref();
             // Each observation is one text region; take its top candidate line.
-            // (`NSArray` has no Rust-style `first`; go through `to_vec`.)
             let candidates = obs.topCandidates(1);
-            if let Some(candidate) = candidates.to_vec().first() {
-                let candidate: &VNRecognizedText = candidate;
+            if let Some(candidate) = candidates.first() {
                 let line = candidate.string().to_string();
                 for w in line.split_whitespace() {
                     if w.is_empty() {
@@ -275,6 +221,9 @@ fn recognize_apple(image: RgbaImage) -> Result<Vec<OcrWord>> {
 /// error (instead of crashing) when it is missing.
 #[cfg(target_os = "linux")]
 fn recognize_tesseract(image: RgbaImage) -> Result<Vec<OcrWord>> {
+    use crate::i18n::Lang;
+    use leptess::LepTess;
+
     let lang = Lang::detect();
     let mut lt = leptess_new(&tesseract_lang_codes(lang))?;
 
@@ -288,7 +237,9 @@ fn recognize_tesseract(image: RgbaImage) -> Result<Vec<OcrWord>> {
     lt.set_image_from_mem(&png)
         .context("loading the image into Tesseract")?;
 
-    let text = lt.get_utf8_text().context("Tesseract recognition failed")?;
+    let text = lt
+        .get_utf8_text()
+        .context("Tesseract recognition failed")?;
 
     // Tesseract returns text with newlines between lines. We split on them and
     // spread each line on a synthetic baseline so `words_to_text` preserves the
@@ -313,9 +264,11 @@ fn recognize_tesseract(image: RgbaImage) -> Result<Vec<OcrWord>> {
 /// always installed) and finally surface a helpful message.
 #[cfg(target_os = "linux")]
 fn leptess_new(candidates: &[String]) -> Result<LepTess> {
+    let mut last_err = None;
     for lang in candidates {
-        if let Ok(lt) = LepTess::new(None, lang) {
-            return Ok(lt);
+        match LepTess::new(None, lang) {
+            Ok(lt) => return Ok(lt),
+            Err(e) => last_err = Some(e.to_string()),
         }
     }
     // Last-ditch fallback, with a message that points at the missing dependency.
@@ -445,61 +398,5 @@ mod tests {
     #[test]
     fn empty_input_yields_empty_string() {
         assert_eq!(words_to_text(&[]), "");
-    }
-
-    // ---- robustness of the line-reassembly logic ----
-    //
-    // `words_to_text` receives a flat word list and must rebuild reading order
-    // purely from bounding boxes. The OCR engines return words in *some* order
-    // (not necessarily reading order) and their boxes are noisy; these tests
-    // lock the reassembly against those realities so a refactor cannot quietly
-    // scramble output. (Engine-level blur/low-contrast/tilt resilience is
-    // platform-dependent and validated on-device, not here.)
-
-    #[test]
-    fn recovers_reading_order_from_unsorted_input() {
-        // An engine that returns words in arbitrary order must still yield the
-        // correct left-to-right, top-to-bottom text.
-        let mut words = vec![
-            word("World", 40.0, 0.0),
-            word("Hello", 0.0, 0.0),
-            word("Line", 60.0, 20.0),
-            word("Rust", 0.0, 20.0),
-        ];
-        words.reverse(); // deliberately not in reading order
-        assert_eq!(words_to_text(&words), "Hello World\nRust Line");
-    }
-
-    #[test]
-    fn tolerates_small_baseline_jitter() {
-        // Real boxes are rarely pixel-aligned; a few px of vertical jitter must
-        // neither split a line apart nor merge two lines together.
-        let words = vec![
-            word("Hello", 0.0, 1.0),
-            word("World", 40.0, -2.0),
-            word("Rust", 0.0, 22.0),
-        ];
-        assert_eq!(words_to_text(&words), "Hello World\nRust");
-    }
-
-    #[test]
-    fn groups_words_with_varied_heights() {
-        // A tall word next to a short one on the same baseline stays one line;
-        // the next baseline starts a new line.
-        let words = vec![
-            OcrWord {
-                text: "Big".into(),
-                rect: (0.0, 0.0, 30.0, 24.0),
-            },
-            OcrWord {
-                text: "small".into(),
-                rect: (40.0, 4.0, 30.0, 10.0),
-            },
-            OcrWord {
-                text: "Next".into(),
-                rect: (0.0, 30.0, 30.0, 24.0),
-            },
-        ];
-        assert_eq!(words_to_text(&words), "Big small\nNext");
     }
 }

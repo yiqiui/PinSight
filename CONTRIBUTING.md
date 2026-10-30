@@ -68,18 +68,6 @@ pin: replace egui viewport with native Win32 window
 mcp: add capture_region tool
 ```
 
-Do not attribute commits to AI tools or agents. Keep AI names out of the
-author and committer fields and out of attribution trailers such as
-`Co-Authored-By`; CI rejects new commits that do. Mentioning AI products
-(for example Claude or Gemini API support) in ordinary commit text or
-documentation is fine.
-
-Enable the local commit-message guard once per clone:
-
-```powershell
-git config core.hooksPath .githooks
-```
-
 ## Reporting bugs
 
 Please include:

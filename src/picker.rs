@@ -22,54 +22,54 @@ use crate::ui::{self, Icon};
 
 /// The classic 48-colour palette every Windows colour dialog shows.
 const BASIC: [[u8; 3]; 48] = [
+    [0x00, 0x00, 0x00],
+    [0x99, 0x33, 0x00],
+    [0x33, 0x33, 0x00],
+    [0x00, 0x33, 0x00],
+    [0x00, 0x33, 0x66],
+    [0x00, 0x00, 0x80],
+    [0x33, 0x33, 0x99],
+    [0x33, 0x33, 0x33],
+    [0x80, 0x00, 0x00],
+    [0xFF, 0x66, 0x00],
+    [0x80, 0x80, 0x00],
+    [0x00, 0x80, 0x00],
+    [0x00, 0x80, 0x80],
+    [0x00, 0x00, 0xFF],
+    [0x66, 0x66, 0x99],
+    [0x80, 0x80, 0x80],
+    [0xFF, 0x00, 0x00],
+    [0xFF, 0x99, 0x00],
+    [0x99, 0xCC, 0x00],
+    [0x33, 0x99, 0x66],
+    [0x33, 0xCC, 0xCC],
+    [0x33, 0x66, 0xFF],
+    [0x80, 0x00, 0x80],
+    [0x96, 0x96, 0x96],
+    [0xFF, 0x00, 0xFF],
+    [0xFF, 0xCC, 0x00],
+    [0xFF, 0xFF, 0x00],
+    [0x00, 0xFF, 0x00],
+    [0x00, 0xFF, 0xFF],
+    [0x00, 0xCC, 0xFF],
+    [0x99, 0x33, 0x66],
+    [0xC0, 0xC0, 0xC0],
+    [0xFF, 0x99, 0xCC],
+    [0xFF, 0xCC, 0x99],
+    [0xFF, 0xFF, 0x99],
+    [0xCC, 0xFF, 0xCC],
+    [0xCC, 0xFF, 0xFF],
+    [0x99, 0xCC, 0xFF],
+    [0xCC, 0x99, 0xFF],
     [0xFF, 0xFF, 0xFF],
-    [0xFF, 0xA6, 0x4D],
-    [0xFF, 0xFF, 0x8C],
-    [0x39, 0xE6, 0x39],
-    [0x5C, 0xE6, 0xE6],
-    [0x45, 0x45, 0xE6],
-    [0xB8, 0x5C, 0xE6],
-    [0xFF, 0xFF, 0xFF],
-    [0x26, 0x26, 0x26],
-    [0xD9, 0x8D, 0x41],
-    [0xD9, 0xD9, 0x77],
-    [0x31, 0xC3, 0x31],
-    [0x4E, 0xC3, 0xC3],
-    [0x3B, 0x3B, 0xC3],
-    [0x9C, 0x4E, 0xC3],
-    [0xD5, 0xD5, 0xD5],
-    [0x26, 0x26, 0x26],
-    [0xB2, 0x74, 0x36],
-    [0xB2, 0xB2, 0x62],
-    [0x28, 0xA1, 0x28],
-    [0x40, 0xA1, 0xA1],
-    [0x30, 0x30, 0xA1],
-    [0x81, 0x40, 0xA1],
-    [0xAB, 0xAB, 0xAB],
-    [0x26, 0x26, 0x26],
-    [0x8C, 0x5B, 0x2A],
-    [0x8C, 0x8C, 0x4D],
-    [0x20, 0x7E, 0x20],
-    [0x32, 0x7E, 0x7E],
-    [0x26, 0x26, 0x7E],
-    [0x65, 0x32, 0x7E],
-    [0x81, 0x81, 0x81],
-    [0x26, 0x26, 0x26],
-    [0x66, 0x42, 0x1F],
-    [0x66, 0x66, 0x38],
-    [0x17, 0x5C, 0x17],
-    [0x25, 0x5C, 0x5C],
-    [0x1C, 0x1C, 0x5C],
-    [0x49, 0x25, 0x5C],
-    [0x57, 0x57, 0x57],
-    [0x26, 0x26, 0x26],
-    [0x40, 0x29, 0x13],
-    [0x40, 0x40, 0x23],
-    [0x0E, 0x39, 0x0E],
-    [0x17, 0x39, 0x39],
-    [0x11, 0x11, 0x39],
-    [0x2E, 0x17, 0x39],
-    [0xFF, 0xFF, 0xFF],
+    [0xE6, 0xE6, 0xE6],
+    [0xD9, 0xD9, 0xD9],
+    [0xBF, 0xBF, 0xBF],
+    [0xA6, 0xA6, 0xA6],
+    [0x8C, 0x8C, 0x8C],
+    [0x73, 0x73, 0x73],
+    [0x59, 0x59, 0x59],
+    [0x40, 0x40, 0x40],
 ];
 
 /// Which setting the dialog is editing. Kept as data so the dialog itself does
@@ -84,8 +84,6 @@ pub enum ColorTarget {
     PinTextFg,
     DecoBorder,
     DecoShadow,
-    CursorHighlight,
-    CursorClick,
 }
 
 impl ColorTarget {
@@ -100,8 +98,6 @@ impl ColorTarget {
             Self::PinTextFg => t.pin_text_fg,
             Self::DecoBorder => t.deco_border_color,
             Self::DecoShadow => t.deco_shadow_color,
-            Self::CursorHighlight => t.cursor_highlight_color,
-            Self::CursorClick => t.cursor_click_color,
         }
     }
 }
@@ -169,19 +165,14 @@ impl ColorPicker {
         self.hex_draft = format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2]);
     }
 
-    pub fn show(
-        &mut self,
-        ctx: &egui::Context,
-        p: &Palette,
-        t: &crate::i18n::Strings,
-    ) -> Option<PickerAction> {
+    pub fn show(&mut self, ctx: &egui::Context, p: &Palette, t: &crate::i18n::Strings) -> Option<PickerAction> {
         let mut action = None;
         let mut open = true;
         let mut pos = if self.first {
             let screen = ctx.content_rect();
             Pos2::new(
-                screen.center().x - 274.0,
-                (screen.center().y - 220.0).max(screen.top() + 40.0),
+                screen.center().x - 260.0,
+                (screen.center().y - 230.0).max(screen.top() + 40.0),
             )
         } else {
             Pos2::ZERO
@@ -194,24 +185,6 @@ impl ColorPicker {
         }
         self.first = false;
 
-        // A modal dialog must not let clicks fall through to the settings page
-        // behind it. This scrim sits below the dialog but above the panels, so
-        // any click outside the dialog is absorbed instead of toggling a
-        // switch or opening another colour field.
-        let screen = ctx.content_rect();
-        egui::Area::new(egui::Id::new("pinsight-color-scrim"))
-            .order(egui::Order::Middle)
-            .fixed_pos(screen.min)
-            .show(ctx, |ui| {
-                let (rect, response) = ui.allocate_exact_size(screen.size(), Sense::click());
-                ui.painter().rect_filled(
-                    rect,
-                    0.0,
-                    Color32::from_black_alpha(if p.dark { 110 } else { 70 }),
-                );
-                let _ = response;
-            });
-
         let area = egui::Area::new(egui::Id::new("pinsight-color-picker"))
             .order(egui::Order::Foreground)
             .fixed_pos(pos)
@@ -222,7 +195,7 @@ impl ColorPicker {
                     .corner_radius(12)
                     .inner_margin(egui::Margin::same(14))
                     .show(ui, |ui| {
-                        ui.set_width(520.0);
+                        ui.set_width(470.0);
                         self.body(ui, p, t, &mut action, &mut open);
                     });
             });
@@ -245,69 +218,32 @@ impl ColorPicker {
         // ---- title bar ----------------------------------------------------
         ui.horizontal(|ui| {
             ui.label(
-                egui::RichText::new(t.color_pick_title)
-                    .size(ui::scaled(ui, 14.0))
+                egui::RichText::new(format!("{} — {}", t.color_pick_title, self.target.label(t)))
+                    .size(14.0)
                     .strong()
                     .color(p.text),
             );
-            ui.label(
-                egui::RichText::new(self.target.label(t))
-                    .size(ui::scaled(ui, 11.5))
-                    .color(p.text_weak),
-            );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui::icon_button_enabled(ui, p, Icon::Close, false, t.key_cancel, true).clicked()
-                {
+                if ui::icon_button_enabled(ui, p, Icon::Close, false, t.key_cancel, true).clicked() {
                     *open = false;
                 }
             });
         });
-        ui.add_space(12.0);
+        ui.add_space(10.0);
 
-        let rgb = self.rgb();
-        let preview = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
+        let preview = Color32::from_rgb(self.rgb()[0], self.rgb()[1], self.rgb()[2]);
 
-        // ---- upper row: basic colours | gradient + hue --------------------
-        // This is the Windows "选择颜色" arrangement: a labelled 8-wide grid
-        // with its screen-picker button on the left, the large saturation/
-        // value square and vertical hue strip on the right.
         ui.horizontal_top(|ui| {
+            // ---- left: basic + custom swatches ---------------------------
             ui.vertical(|ui| {
-                ui.label(
-                    egui::RichText::new(t.color_basic)
-                        .size(ui::scaled(ui, 11.5))
-                        .color(p.text_weak),
-                );
-                ui.add_space(5.0);
-                if let Some(picked) = self.swatch_grid(ui, p, &BASIC, 8) {
-                    self.set_rgb(picked);
+                ui.label(egui::RichText::new(t.color_basic).size(11.5).color(p.text_weak));
+                ui.add_space(4.0);
+                if let Some(rgb) = self.swatch_grid(ui, p, &BASIC, 8) {
+                    self.set_rgb(rgb);
                 }
-                ui.add_space(8.0);
-                if ui::button_sized(ui, p, t.color_pick_screen, 165.0).clicked() {
-                    *action = Some(PickerAction::PickScreen);
-                }
-            });
-
-            ui.add_space(14.0);
-
-            ui.horizontal(|ui| {
-                self.sv_field(ui, p);
-                ui.add_space(8.0);
-                self.hue_strip_vertical(ui, p);
-            });
-        });
-
-        ui.add_space(14.0);
-
-        // ---- lower row: custom colours | big preview | numbers -----------
-        ui.horizontal_top(|ui| {
-            ui.vertical(|ui| {
-                ui.label(
-                    egui::RichText::new(t.color_custom)
-                        .size(ui::scaled(ui, 11.5))
-                        .color(p.text_weak),
-                );
-                ui.add_space(5.0);
+                ui.add_space(10.0);
+                ui.label(egui::RichText::new(t.color_custom).size(11.5).color(p.text_weak));
+                ui.add_space(4.0);
                 // Two rows of eight, empty slots drawn as white wells — that
                 // is what makes the dialog read as "custom colours" instead of
                 // "another palette".
@@ -317,8 +253,8 @@ impl ColorPicker {
                 if let Some(picked) = self.swatch_grid_indexed(ui, p, &slots, 8, before) {
                     self.set_rgb(picked);
                 }
-                ui.add_space(8.0);
-                if ui::button_sized(ui, p, t.color_add_custom, 165.0).clicked() {
+                ui.add_space(10.0);
+                if ui::link_button(ui, p, Icon::Check, t.color_add_custom).clicked() {
                     let rgb = self.rgb();
                     self.custom.retain(|c| *c != rgb);
                     self.custom.push(rgb);
@@ -328,147 +264,106 @@ impl ColorPicker {
                 }
             });
 
-            ui.add_space(12.0);
+            ui.add_space(16.0);
 
-            // Tall preview swatch, like the Windows dialog: the current colour
-            // reads at a glance instead of being a tiny chip in the footer.
-            let (rect, _) = ui.allocate_exact_size(Vec2::new(44.0, 132.0), Sense::hover());
-            ui.painter().rect_filled(rect, 5.0, preview);
-            ui.painter().rect_stroke(
-                rect,
-                5.0,
-                Stroke::new(1.0, p.stroke_strong),
-                StrokeKind::Inside,
-            );
-
-            ui.add_space(12.0);
-
+            // ---- right: HSV field + numbers ------------------------------
             ui.vertical(|ui| {
-                // HSV and RGB/alpha side by side, so the number block is short
-                // and fills the space instead of one skinny column.
-                ui.horizontal_top(|ui| {
-                    egui::Grid::new("pinsight-color-hsv")
-                        .num_columns(2)
-                        .spacing([8.0, 6.0])
-                        .show(ui, |ui| {
-                            let mut hue = self.h;
-                            if self
-                                .num_row(ui, p, t.color_hue, &mut hue, 0.0, 360.0)
-                                .changed()
-                            {
-                                self.h = hue.clamp(0.0, 359.9);
-                            }
-                            ui.end_row();
-                            let mut sat = self.s * 100.0;
-                            if self
-                                .num_row(ui, p, t.color_sat, &mut sat, 0.0, 100.0)
-                                .changed()
-                            {
-                                self.s = (sat / 100.0).clamp(0.0, 1.0);
-                            }
-                            ui.end_row();
-                            let mut val = self.v * 100.0;
-                            if self
-                                .num_row(ui, p, t.color_val, &mut val, 0.0, 100.0)
-                                .changed()
-                            {
-                                self.v = (val / 100.0).clamp(0.0, 1.0);
-                            }
-                            ui.end_row();
-                        });
+                self.sv_field(ui, p);
+                ui.add_space(6.0);
+                self.hue_strip(ui, p);
+                ui.add_space(10.0);
 
-                    ui.add_space(10.0);
-
-                    egui::Grid::new("pinsight-color-rgb")
-                        .num_columns(2)
-                        .spacing([8.0, 6.0])
-                        .show(ui, |ui| {
-                            let mut rgb = self.rgb();
-                            let mut touched = false;
-                            for (index, name) in
-                                [(0, t.color_red), (1, t.color_green), (2, t.color_blue)]
-                            {
-                                let mut channel = rgb[index] as f32;
-                                if self
-                                    .num_row(ui, p, name, &mut channel, 0.0, 255.0)
-                                    .changed()
-                                {
-                                    rgb[index] = channel.round().clamp(0.0, 255.0) as u8;
-                                    touched = true;
-                                }
-                                ui.end_row();
-                            }
-                            if touched {
-                                self.set_rgb(rgb);
-                            }
-
-                            let mut alpha = self.alpha as f32;
-                            if self
-                                .num_row(ui, p, t.color_alpha, &mut alpha, 0.0, 255.0)
-                                .changed()
-                            {
-                                self.alpha = alpha.round().clamp(0.0, 255.0) as u8;
-                            }
-                            ui.end_row();
-                        });
-                });
-
-                ui.add_space(8.0);
-
-                // HTML field spanning the number block.
-                ui.horizontal(|ui| {
-                    ui.label(
-                        egui::RichText::new(t.color_html)
-                            .size(ui::scaled(ui, 11.5))
-                            .color(p.text_weak),
-                    );
-                    let response = ui.add(
-                        egui::TextEdit::singleline(&mut self.hex_draft)
-                            .desired_width(150.0)
-                            .font(egui::TextStyle::Monospace),
-                    );
-                    if response.changed() {
-                        if let Some(rgb) = parse_hex(&self.hex_draft) {
-                            let (h, s, v) = rgb_to_hsv(rgb);
-                            self.h = h;
-                            self.s = s;
-                            self.v = v;
+                // Numbers, Windows style: two columns of label + spin box.
+                egui::Grid::new("pinsight-color-numbers")
+                    .num_columns(2)
+                    .spacing([10.0, 6.0])
+                    .show(ui, |ui| {
+                        let mut hue = self.h;
+                        if self.num_row(ui, p, t.color_hue, &mut hue, 0.0, 360.0).changed() {
+                            self.h = hue.clamp(0.0, 359.9);
                         }
-                    }
-                });
+                        ui.end_row();
+                        let mut sat = self.s * 100.0;
+                        if self.num_row(ui, p, t.color_sat, &mut sat, 0.0, 100.0).changed() {
+                            self.s = (sat / 100.0).clamp(0.0, 1.0);
+                        }
+                        ui.end_row();
+                        let mut val = self.v * 100.0;
+                        if self.num_row(ui, p, t.color_val, &mut val, 0.0, 100.0).changed() {
+                            self.v = (val / 100.0).clamp(0.0, 1.0);
+                        }
+                        ui.end_row();
+
+                        let mut rgb = self.rgb();
+                        let mut touched = false;
+                        for (index, name) in [
+                            (0, t.color_red),
+                            (1, t.color_green),
+                            (2, t.color_blue),
+                        ] {
+                            let mut channel = rgb[index] as f32;
+                            if self.num_row(ui, p, name, &mut channel, 0.0, 255.0).changed() {
+                                rgb[index] = channel.round().clamp(0.0, 255.0) as u8;
+                                touched = true;
+                            }
+                            ui.end_row();
+                        }
+                        if touched {
+                            self.set_rgb(rgb);
+                        }
+
+                        let mut alpha = self.alpha as f32;
+                        if self.num_row(ui, p, t.color_alpha, &mut alpha, 0.0, 255.0).changed() {
+                            self.alpha = alpha.round().clamp(0.0, 255.0) as u8;
+                        }
+                        ui.end_row();
+
+                        // HTML field
+                        ui.label(egui::RichText::new(t.color_html).size(11.5).color(p.text_weak));
+                        let response = ui.add(
+                            egui::TextEdit::singleline(&mut self.hex_draft)
+                                .desired_width(96.0)
+                                .font(egui::TextStyle::Monospace),
+                        );
+                        if response.changed() {
+                            if let Some(rgb) = parse_hex(&self.hex_draft) {
+                                let (h, s, v) = rgb_to_hsv(rgb);
+                                self.h = h;
+                                self.s = s;
+                                self.v = v;
+                            }
+                        }
+                        ui.end_row();
+                    });
             });
         });
 
-        ui.add_space(14.0);
+        ui.add_space(12.0);
 
         // ---- footer -------------------------------------------------------
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui::primary_button(ui, p, t.ok).clicked() {
-                *action = Some(PickerAction::Apply(preview));
+        ui.horizontal(|ui| {
+            // Live preview strip: the colour as it will be applied.
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(64.0, 26.0), Sense::hover());
+            ui.painter().rect_filled(rect, 6.0, preview);
+            ui.painter().rect_stroke(
+                rect,
+                6.0,
+                Stroke::new(1.0, p.stroke_strong),
+                StrokeKind::Inside,
+            );
+            ui.add_space(6.0);
+            if ui::link_button(ui, p, Icon::Focus, t.color_pick_screen).clicked() {
+                *action = Some(PickerAction::PickScreen);
             }
-            ui.add_space(8.0);
-            if ui::button(ui, p, t.key_cancel).clicked() {
-                *open = false;
-            }
-            // right_to_left: added later ⇒ appears further left. Copy buttons
-            // sit to the left of Cancel/OK. The active colour is always the
-            // current HSV value, regardless of what is typed in the HTML draft.
-            ui.add_space(8.0);
-            if ui::button(ui, p, t.color_copy_rgb).clicked() {
-                let rgb = self.rgb();
-                let _ = crate::clipboard::copy_text(&format!(
-                    "rgb({}, {}, {})",
-                    rgb[0], rgb[1], rgb[2]
-                ));
-            }
-            ui.add_space(4.0);
-            if ui::button(ui, p, t.color_copy_hex).clicked() {
-                let rgb = self.rgb();
-                let _ = crate::clipboard::copy_text(&format!(
-                    "#{:02X}{:02X}{:02X}",
-                    rgb[0], rgb[1], rgb[2]
-                ));
-            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui::primary_button(ui, p, t.ok).clicked() {
+                    *action = Some(PickerAction::Apply(preview));
+                }
+                ui.add_space(6.0);
+                if ui::link_button(ui, p, Icon::Close, t.key_cancel).clicked() {
+                    *open = false;
+                }
+            });
         });
     }
 
@@ -506,11 +401,7 @@ impl ColorPicker {
             let (row, column) = (index / columns, index % columns);
             let at = rect.min + Vec2::new(column as f32 * (cell + gap), row as f32 * (cell + gap));
             let well = Rect::from_min_size(at, Vec2::splat(cell));
-            let response = ui.interact(
-                well,
-                egui::Id::new(("color-well", index, active)),
-                Sense::click(),
-            );
+            let response = ui.interact(well, egui::Id::new(("color-well", index, active)), Sense::click());
             let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
             let fill = Color32::from_rgb(color[0], color[1], color[2]);
             ui.painter().rect_filled(well, 3.0, fill);
@@ -539,15 +430,13 @@ impl ColorPicker {
 
     /// Saturation/value square with the hue applied.
     fn sv_field(&mut self, ui: &mut egui::Ui, p: &Palette) {
-        let size = Vec2::new(280.0, 170.0);
+        let size = Vec2::new(190.0, 150.0);
         let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
         let response = response.on_hover_cursor(egui::CursorIcon::Crosshair);
         if response.dragged() || response.clicked() {
             self.dragging = Some(Drag::Field);
         }
-        if response.drag_stopped()
-            || (self.dragging == Some(Drag::Field) && !response.is_pointer_button_down_on())
-        {
+        if response.drag_stopped() || (self.dragging == Some(Drag::Field) && !response.is_pointer_button_down_on()) {
             self.dragging = None;
         }
         if self.dragging == Some(Drag::Field) {
@@ -587,12 +476,8 @@ impl ColorPicker {
             }
         }
         ui.painter().add(egui::Shape::mesh(mesh));
-        ui.painter().rect_stroke(
-            rect,
-            2.0,
-            Stroke::new(1.0, p.stroke_strong),
-            StrokeKind::Inside,
-        );
+        ui.painter()
+            .rect_stroke(rect, 2.0, Stroke::new(1.0, p.stroke_strong), StrokeKind::Inside);
 
         let knob = Pos2::new(
             rect.left() + self.s * rect.width(),
@@ -604,79 +489,51 @@ impl ColorPicker {
             .circle_stroke(knob, 6.5, Stroke::new(1.0, Color32::from_black_alpha(120)));
     }
 
-    /// Vertical hue bar (Windows style), right of the SV field.
-    fn hue_strip_vertical(&mut self, ui: &mut egui::Ui, p: &Palette) {
-        let (rect, response) =
-            ui.allocate_exact_size(Vec2::new(16.0, 170.0), Sense::click_and_drag());
-        let response = response.on_hover_cursor(egui::CursorIcon::ResizeVertical);
+    fn hue_strip(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        let (rect, response) = ui.allocate_exact_size(Vec2::new(190.0, 16.0), Sense::click_and_drag());
+        let response = response.on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
         if response.dragged() || response.clicked() {
             self.dragging = Some(Drag::Hue);
         }
-        if response.drag_stopped()
-            || (self.dragging == Some(Drag::Hue) && !response.is_pointer_button_down_on())
-        {
+        if response.drag_stopped() || (self.dragging == Some(Drag::Hue) && !response.is_pointer_button_down_on()) {
             self.dragging = None;
         }
         if self.dragging == Some(Drag::Hue) {
             if let Some(pos) = ui.ctx().pointer_interact_pos() {
-                self.h =
-                    (((pos.y - rect.top()) / rect.height()).clamp(0.0, 1.0) * 360.0).min(359.9);
+                self.h = (((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0) * 360.0).min(359.9);
             }
         }
+
         const STEPS: usize = 12;
         let mut mesh = egui::Mesh::default();
         for i in 0..STEPS {
             let h0 = i as f32 / STEPS as f32 * 360.0;
             let h1 = (i + 1) as f32 / STEPS as f32 * 360.0;
-            let y0 = rect.top() + rect.height() * i as f32 / STEPS as f32;
-            let y1 = rect.top() + rect.height() * (i + 1) as f32 / STEPS as f32;
+            let x0 = rect.left() + rect.width() * i as f32 / STEPS as f32;
+            let x1 = rect.left() + rect.width() * (i + 1) as f32 / STEPS as f32;
             let c0 = hsv_to_rgb(h0, 1.0, 1.0);
             let c1 = hsv_to_rgb(h1.min(359.9), 1.0, 1.0);
             let base = mesh.vertices.len() as u32;
-            mesh.colored_vertex(
-                Pos2::new(rect.left(), y0),
-                Color32::from_rgb(c0[0], c0[1], c0[2]),
-            );
-            mesh.colored_vertex(
-                Pos2::new(rect.right(), y0),
-                Color32::from_rgb(c0[0], c0[1], c0[2]),
-            );
-            mesh.colored_vertex(
-                Pos2::new(rect.right(), y1),
-                Color32::from_rgb(c1[0], c1[1], c1[2]),
-            );
-            mesh.colored_vertex(
-                Pos2::new(rect.left(), y1),
-                Color32::from_rgb(c1[0], c1[1], c1[2]),
-            );
+            mesh.colored_vertex(Pos2::new(x0, rect.top()), Color32::from_rgb(c0[0], c0[1], c0[2]));
+            mesh.colored_vertex(Pos2::new(x1, rect.top()), Color32::from_rgb(c1[0], c1[1], c1[2]));
+            mesh.colored_vertex(Pos2::new(x1, rect.bottom()), Color32::from_rgb(c1[0], c1[1], c1[2]));
+            mesh.colored_vertex(Pos2::new(x0, rect.bottom()), Color32::from_rgb(c0[0], c0[1], c0[2]));
             mesh.add_triangle(base, base + 1, base + 2);
             mesh.add_triangle(base, base + 2, base + 3);
         }
         ui.painter().add(egui::Shape::mesh(mesh));
-        ui.painter().rect_stroke(
-            rect,
-            2.0,
-            Stroke::new(1.0, p.stroke_strong),
-            StrokeKind::Inside,
+        ui.painter()
+            .rect_stroke(rect, 2.0, Stroke::new(1.0, p.stroke_strong), StrokeKind::Inside);
+
+        let x = rect.left() + (self.h / 360.0) * rect.width();
+        let marker = Rect::from_center_size(
+            Pos2::new(x, rect.center().y),
+            Vec2::new(4.0, rect.height() + 4.0),
         );
-        // Hue knob: a small caret on the right edge.
-        let ky = rect.top() + (self.h / 360.0) * rect.height();
-        let tip = Pos2::new(rect.right() + 5.0, ky);
-        ui.painter().line_segment(
-            [tip, Pos2::new(rect.right() + 1.0, ky - 4.0)],
-            Stroke::new(1.5, Color32::WHITE),
-        );
-        ui.painter().line_segment(
-            [tip, Pos2::new(rect.right() + 1.0, ky + 4.0)],
-            Stroke::new(1.5, Color32::WHITE),
-        );
-        ui.painter().line_segment(
-            [
-                Pos2::new(rect.right() + 1.0, ky - 4.0),
-                Pos2::new(rect.right() + 1.0, ky + 4.0),
-            ],
-            Stroke::new(1.5, Color32::WHITE),
-        );
+        ui.painter()
+            .rect_stroke(marker, 1.0, Stroke::new(1.5, Color32::WHITE), StrokeKind::Outside);
+        ui.painter()
+            .rect_stroke(marker, 1.0, Stroke::new(1.0, Color32::from_black_alpha(140)), StrokeKind::Inside);
     }
 
     fn num_row(
@@ -688,20 +545,14 @@ impl ColorPicker {
         min: f32,
         max: f32,
     ) -> egui::Response {
-        ui.label(
-            egui::RichText::new(label)
-                .size(ui::scaled(ui, 11.5))
-                .color(p.text_weak),
-        );
-        ui.add(
+        ui.label(egui::RichText::new(label).size(11.5).color(p.text_weak));
+        let response = ui.add(
             egui::DragValue::new(value)
                 .range(min..=max)
                 .speed(1.0)
-                .fixed_decimals(0)
-                // Fixed width so both grids line up and the values hug their
-                // labels instead of stretching apart with dead space between.
-                .min_size(Vec2::new(64.0, 0.0)),
-        )
+                .fixed_decimals(0),
+        );
+        response
     }
 }
 

@@ -20,10 +20,6 @@ use crate::util::PhysRect;
 
 const CANVAS_ID: &str = "pinsight-mark-canvas";
 const TOOLBAR_ID: &str = "pinsight-mark-toolbar";
-/// Native title of the toolbar window. Like the HUD pills it must stay out of
-/// the WGC capture, otherwise the toolbar itself is baked into the recording;
-/// the *canvas* window is deliberately NOT excluded so the marks are recorded.
-pub const TOOLBAR_TITLE: &str = "PinSight — annotation tools";
 const TOOLBAR_WIDTH: f32 = 520.0;
 const TOOLBAR_HEIGHT: f32 = 150.0;
 
@@ -224,12 +220,7 @@ impl MarkLayer {
         let painter = ui.painter();
         for mark in &self.marks {
             match mark {
-                Mark::Arrow {
-                    from,
-                    to,
-                    color,
-                    width,
-                } => {
+                Mark::Arrow { from, to, color, width } => {
                     let stroke = Stroke::new(*width, *color);
                     painter.line_segment([*from, *to], stroke);
                     let delta = *to - *from;
@@ -241,25 +232,17 @@ impl MarkLayer {
                     let head = (width * 3.0).clamp(8.0, 22.0);
                     for sign in [-1.0_f32, 1.0] {
                         let (sin, cos) = (sign * 0.42).sin_cos();
-                        let dir =
-                            Vec2::new(back.x * cos - back.y * sin, back.x * sin + back.y * cos);
+                        let dir = Vec2::new(
+                            back.x * cos - back.y * sin,
+                            back.x * sin + back.y * cos,
+                        );
                         painter.line_segment([*to, *to + dir * head], stroke);
                     }
                 }
-                Mark::Line {
-                    from,
-                    to,
-                    color,
-                    width,
-                } => {
+                Mark::Line { from, to, color, width } => {
                     painter.line_segment([*from, *to], Stroke::new(*width, *color));
                 }
-                Mark::Rect {
-                    min,
-                    max,
-                    color,
-                    width,
-                } => {
+                Mark::Rect { min, max, color, width } => {
                     painter.rect_stroke(
                         Rect::from_two_pos(*min, *max),
                         4.0,
@@ -267,29 +250,24 @@ impl MarkLayer {
                         egui::StrokeKind::Inside,
                     );
                 }
-                Mark::Ellipse {
-                    center,
-                    radius,
-                    color,
-                    width,
-                } => {
+                Mark::Ellipse { center, radius, color, width } => {
                     painter.add(Shape::ellipse_stroke(
                         *center,
                         *radius,
                         Stroke::new(*width, *color),
                     ));
                 }
-                Mark::Text {
-                    pos,
-                    text,
-                    px,
-                    color,
-                } => {
-                    let galley =
-                        painter.layout_no_wrap(text.clone(), FontId::proportional(*px), *color);
+                Mark::Text { pos, text, px, color } => {
+                    let galley = painter.layout_no_wrap(
+                        text.clone(),
+                        FontId::proportional(*px),
+                        *color,
+                    );
                     let pad = 6.0;
-                    let box_rect =
-                        Rect::from_min_size(*pos, galley.size() + Vec2::splat(pad * 2.0));
+                    let box_rect = Rect::from_min_size(
+                        *pos,
+                        galley.size() + Vec2::splat(pad * 2.0),
+                    );
                     painter.rect_filled(
                         box_rect,
                         6.0,
@@ -326,8 +304,10 @@ impl MarkLayer {
                     let head = (self.width * 3.0).clamp(8.0, 22.0);
                     for sign in [-1.0_f32, 1.0] {
                         let (sin, cos) = (sign * 0.42).sin_cos();
-                        let dir =
-                            Vec2::new(back.x * cos - back.y * sin, back.x * sin + back.y * cos);
+                        let dir = Vec2::new(
+                            back.x * cos - back.y * sin,
+                            back.x * sin + back.y * cos,
+                        );
                         painter.line_segment([to, to + dir * head], stroke);
                     }
                 }
@@ -336,16 +316,15 @@ impl MarkLayer {
                 painter.line_segment([from, to], stroke);
             }
             MarkTool::Rect => {
-                painter.rect_stroke(
-                    Rect::from_two_pos(from, to),
-                    4.0,
-                    stroke,
-                    egui::StrokeKind::Inside,
-                );
+                painter.rect_stroke(Rect::from_two_pos(from, to), 4.0, stroke, egui::StrokeKind::Inside);
             }
             MarkTool::Ellipse => {
                 let center = from + (to - from) / 2.0;
-                painter.add(Shape::ellipse_stroke(center, (to - from) / 2.0, stroke));
+                painter.add(Shape::ellipse_stroke(
+                    center,
+                    (to - from) / 2.0,
+                    stroke,
+                ));
             }
             _ => {}
         }
@@ -453,52 +432,49 @@ impl MarkLayer {
         let mut cancel = false;
         let anchor = draft.pos;
         #[allow(deprecated)]
-        egui::Area::new(egui::Id::new((
-            "pinsight-mark-text",
-            anchor.x as i32,
-            anchor.y as i32,
-        )))
-        .fixed_pos(anchor)
-        .order(egui::Order::Foreground)
-        .show(ui.ctx(), |ui| {
-            egui::Frame::NONE
-                .fill(self.palette.card)
-                .stroke(egui::Stroke::new(1.0, self.palette.stroke_strong))
-                .corner_radius(10)
-                .inner_margin(egui::Margin::symmetric(10, 8))
-                .show(ui, |ui| {
-                    ui.set_width(260.0);
-                    // A multiline TextEdit swallows plain Enter as a
-                    // newline, so it could never be committed with Enter.
-                    // Consume Enter first: plain Enter commits, Shift+Enter
-                    // inserts a newline.
-                    let enter =
-                        ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
-                    let response = ui.add(
-                        egui::TextEdit::multiline(&mut draft.buffer)
-                            .hint_text(self.tr.mk_text_hint)
-                            .desired_width(240.0)
-                            .font(egui::FontId::proportional(self.text_px * 0.8)),
-                    );
-                    if !draft.focused {
-                        response.request_focus();
-                        draft.focused = true;
-                    }
-                    if enter {
-                        commit = true;
-                    }
-                    ui.horizontal(|ui| {
-                        if ui::primary_button(ui, &self.palette, self.tr.mk_text).clicked() {
+        egui::Area::new(egui::Id::new(("pinsight-mark-text", anchor.x as i32, anchor.y as i32)))
+            .fixed_pos(anchor)
+            .order(egui::Order::Foreground)
+            .show(ui.ctx(), |ui| {
+                egui::Frame::NONE
+                    .fill(self.palette.card)
+                    .stroke(egui::Stroke::new(1.0, self.palette.stroke_strong))
+                    .corner_radius(10)
+                    .inner_margin(egui::Margin::symmetric(10, 8))
+                    .show(ui, |ui| {
+                        ui.set_width(260.0);
+                        // A multiline TextEdit swallows plain Enter as a
+                        // newline, so it could never be committed with Enter.
+                        // Consume Enter first: plain Enter commits, Shift+Enter
+                        // inserts a newline.
+                        let enter = ui.input_mut(|i| {
+                            i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
+                        });
+                        let response = ui.add(
+                            egui::TextEdit::multiline(&mut draft.buffer)
+                                .hint_text(self.tr.mk_text_hint)
+                                .desired_width(240.0)
+                                .font(egui::FontId::proportional(self.text_px * 0.8)),
+                        );
+                        if !draft.focused {
+                            response.request_focus();
+                            draft.focused = true;
+                        }
+                        if enter {
                             commit = true;
                         }
-                        if ui::link_button(ui, &self.palette, ui::Icon::Close, self.tr.mk_close)
-                            .clicked()
-                        {
-                            cancel = true;
-                        }
+                        ui.horizontal(|ui| {
+                            if ui::primary_button(ui, &self.palette, self.tr.mk_text).clicked() {
+                                commit = true;
+                            }
+                            if ui::link_button(ui, &self.palette, ui::Icon::Close, self.tr.mk_close)
+                                .clicked()
+                            {
+                                cancel = true;
+                            }
+                        });
                     });
-                });
-        });
+            });
         if cancel {
             self.text_draft = None;
             self.passthrough = true;
@@ -506,7 +482,8 @@ impl MarkLayer {
             if let Some(draft) = self.text_draft.take() {
                 let text = draft.buffer.trim().to_string();
                 if !text.is_empty() {
-                    let color = Color32::from_rgb(self.color[0], self.color[1], self.color[2]);
+                    let color =
+                        Color32::from_rgb(self.color[0], self.color[1], self.color[2]);
                     self.marks.push(Mark::Text {
                         pos: draft.pos,
                         text,
@@ -553,8 +530,10 @@ impl MarkLayer {
                                 }
                                 if ui
                                     .add(
-                                        egui::Button::new(egui::RichText::new(*emoji).size(18.0))
-                                            .frame(false),
+                                        egui::Button::new(
+                                            egui::RichText::new(*emoji).size(18.0),
+                                        )
+                                        .frame(false),
                                     )
                                     .clicked()
                                 {
@@ -610,7 +589,7 @@ impl MarkLayer {
             top + 14.0 + 96.0 + 8.0,
         );
         let builder = egui::ViewportBuilder::default()
-            .with_title(TOOLBAR_TITLE)
+            .with_title("PinSight — annotation tools")
             .with_decorations(false)
             .with_transparent(true)
             .with_always_on_top()
@@ -623,69 +602,13 @@ impl MarkLayer {
             egui::ViewportId::from_hash_of(TOOLBAR_ID),
             builder,
             |ui, _| {
-                let palette = self.palette;
-                let sep = |ui: &mut egui::Ui| {
-                    let (r, _) = ui.allocate_exact_size(Vec2::new(1.0, 18.0), egui::Sense::hover());
-                    ui.painter().rect_filled(r, 0.0, palette.stroke);
-                };
                 egui::Frame::NONE
-                    .fill(palette.card)
-                    .stroke(egui::Stroke::new(1.0, palette.stroke_strong))
+                    .fill(self.palette.card)
+                    .stroke(egui::Stroke::new(1.0, self.palette.stroke_strong))
                     .corner_radius(14)
-                    .inner_margin(egui::Margin::symmetric(12, 8))
-                    .shadow(egui::epaint::Shadow {
-                        offset: [0, 6],
-                        blur: 18,
-                        spread: 0,
-                        color: Color32::from_black_alpha(90),
-                    })
+                    .inner_margin(egui::Margin::symmetric(12, 10))
                     .show(ui, |ui| {
                         ui.set_width(TOOLBAR_WIDTH - 24.0);
-
-                        // Header: title on the left, undo / clear / close right.
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                egui::RichText::new(self.tr.mk_title)
-                                    .size(12.5)
-                                    .strong()
-                                    .color(palette.text),
-                            );
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if ui::primary_button(ui, &palette, self.tr.mk_close).clicked()
-                                    {
-                                        outcome.close = true;
-                                    }
-                                    if ui::icon_button(
-                                        ui,
-                                        &palette,
-                                        ui::Icon::Trash,
-                                        false,
-                                        self.tr.mk_clear,
-                                    )
-                                    .clicked()
-                                    {
-                                        self.marks.clear();
-                                        outcome.cleared = true;
-                                    }
-                                    if ui::icon_button(
-                                        ui,
-                                        &palette,
-                                        ui::Icon::Undo,
-                                        false,
-                                        self.tr.ov_undo,
-                                    )
-                                    .clicked()
-                                    {
-                                        self.marks.pop();
-                                    }
-                                },
-                            );
-                        });
-                        ui.add_space(6.0);
-
-                        // Tools + colours.
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;
                             let tools: [(MarkTool, ui::Icon, &str); 6] = [
@@ -697,9 +620,15 @@ impl MarkLayer {
                                 (MarkTool::Emoji, ui::Icon::Palette, self.tr.mk_emoji),
                             ];
                             for (tool, icon, label) in tools {
-                                if ui::icon_button(ui, &palette, icon, self.tool == tool, label)
-                                    .on_hover_text(label)
-                                    .clicked()
+                                if ui::icon_button(
+                                    ui,
+                                    &self.palette,
+                                    icon,
+                                    self.tool == tool,
+                                    label,
+                                )
+                                .on_hover_text(label)
+                                .clicked()
                                 {
                                     if self.tool == tool {
                                         self.tool = MarkTool::None;
@@ -710,18 +639,22 @@ impl MarkLayer {
                                     }
                                 }
                             }
-                            sep(ui);
+                            ui.add_space(8.0);
+                            // Colour swatches.
                             for rgb in COLORS {
                                 let active = self.color == rgb;
-                                let (rect, response) =
-                                    ui.allocate_exact_size(Vec2::splat(20.0), egui::Sense::click());
+                                let (rect, response) = ui.allocate_exact_size(
+                                    Vec2::splat(20.0),
+                                    egui::Sense::click(),
+                                );
                                 let color = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
-                                ui.painter().rect_filled(rect, 5.0, color);
+                                ui.painter()
+                                    .rect_filled(rect, 5.0, color);
                                 if active {
                                     ui.painter().rect_stroke(
                                         rect,
                                         5.0,
-                                        Stroke::new(2.0, palette.accent),
+                                        Stroke::new(2.0, self.palette.accent),
                                         egui::StrokeKind::Inside,
                                     );
                                 }
@@ -730,81 +663,82 @@ impl MarkLayer {
                                 }
                             }
                         });
-                        ui.add_space(6.0);
 
-                        // Stroke width, text size, click-through.
+                        ui.add_space(6.0);
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;
                             ui.label(
-                                egui::RichText::new(self.tr.mk_width)
+                                egui::RichText::new(self.tr.mk_arrow)
                                     .size(11.0)
-                                    .color(palette.text_weak),
+                                    .color(self.palette.text_weak),
                             );
+                            let widths: [(f32, &str); 3] =
+                                [(2.0, "细"), (4.0, "中"), (8.0, "粗")];
                             if let Some(picked) = ui::segmented(
                                 ui,
-                                &palette,
+                                &self.palette,
                                 self.width,
-                                &[(2.0, "S"), (4.0, "M"), (8.0, "L")],
+                                &widths,
                             ) {
                                 self.width = picked;
                             }
-                            ui.add_space(10.0);
-                            ui.label(
-                                egui::RichText::new(self.tr.mk_size)
-                                    .size(11.0)
-                                    .color(palette.text_weak),
-                            );
-                            if let Some(picked) = ui::segmented(
-                                ui,
-                                &palette,
-                                self.text_px,
-                                &[(14.0, "S"), (20.0, "M"), (32.0, "L")],
-                            ) {
+                            ui.add_space(8.0);
+                            let sizes: [(f32, &str); 3] =
+                                [(14.0, "小"), (20.0, "中"), (32.0, "大")];
+                            if let Some(picked) =
+                                ui::segmented(ui, &self.palette, self.text_px, &sizes)
+                            {
                                 self.text_px = picked;
                             }
-                            ui.add_space(10.0);
-                            if ui::toggle(ui, &palette, &mut self.passthrough).changed() {
-                                // Click-through toggled.
+                            ui.add_space(8.0);
+                            if ui::toggle(ui, &self.palette, &mut self.passthrough).changed() {
+                                // Click-through on: the recording is interactive.
                             }
                             ui.label(
                                 egui::RichText::new(self.tr.mk_passthrough)
                                     .size(11.0)
-                                    .color(palette.text_weak),
+                                    .color(self.palette.text_weak),
                             );
+                            ui.add_space(4.0);
+                            if ui::icon_button(
+                                ui,
+                                &self.palette,
+                                ui::Icon::Undo,
+                                false,
+                                self.tr.mk_clear,
+                            )
+                            .on_hover_text(self.tr.ov_undo)
+                            .clicked()
+                            {
+                                self.marks.pop();
+                            }
+                            if ui::icon_button(
+                                ui,
+                                &self.palette,
+                                ui::Icon::Trash,
+                                false,
+                                self.tr.mk_clear,
+                            )
+                            .on_hover_text(self.tr.mk_clear)
+                            .clicked()
+                            {
+                                self.marks.clear();
+                                outcome.cleared = true;
+                            }
+                            if ui::primary_button(ui, &self.palette, self.tr.mk_close).clicked() {
+                                outcome.close = true;
+                            }
                         });
-                        ui.add_space(3.0);
+
+                        ui.add_space(4.0);
                         ui.label(
                             egui::RichText::new(self.tr.mk_passthrough_hint)
-                                .size(10.0)
-                                .color(palette.text_weak),
+                                .size(10.5)
+                                .color(self.palette.text_weak),
                         );
                     });
-                // Stable cursor: this is an immediate viewport, where per-widget
-                // hover cursors make the OS oscillate between arrow and hand.
-                ui.ctx().set_cursor_icon(egui::CursorIcon::Default);
             },
         );
         outcome
     }
-}
-
-/// Close the canvas and toolbar viewports.
-///
-/// The layer shows them with `show_viewport_immediate`, which only keeps a
-/// viewport alive while it is shown every frame. When the layer is dismissed
-/// (the user closes it) or the recording it was drawing on ends, `app` stops
-/// showing it, so send an explicit close to mirror `hud::close_record` and to
-/// guarantee no stale transparent window lingers over the desktop. Relying on
-/// egui to reap an un-shown immediate viewport is not guaranteed across
-/// versions, and an orphan canvas/toolbar window floating on top of everything
-/// is exactly the kind of residue this guard exists to prevent.
-pub fn close(ctx: &egui::Context) {
-    ctx.send_viewport_cmd_to(
-        egui::ViewportId::from_hash_of(CANVAS_ID),
-        egui::ViewportCommand::Close,
-    );
-    ctx.send_viewport_cmd_to(
-        egui::ViewportId::from_hash_of(TOOLBAR_ID),
-        egui::ViewportCommand::Close,
-    );
 }

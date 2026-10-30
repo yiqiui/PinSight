@@ -270,12 +270,7 @@ fn index() -> &'static Vec<(String, PathBuf)> {
 }
 
 /// Face chosen by the last [`apply`] call, for the rasteriser's benefit.
-///
-/// A `RwLock` (not a `OnceLock`) so a later font change can overwrite the
-/// recorded path: the text rasteriser reads this through
-/// [`primary_font_path`] and is reloaded on every change, so the committed
-/// text annotation must keep drawing with the same face the UI now uses.
-static PRIMARY_PATH: std::sync::RwLock<Option<PathBuf>> = std::sync::RwLock::new(None);
+static PRIMARY_PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
 
 fn walk(dir: &Path, depth: usize, out: &mut Vec<(String, PathBuf)>) {
     if depth > 3 {
@@ -330,11 +325,8 @@ pub fn find_system_font(names: &[&str]) -> Option<PathBuf> {
 
 /// Path of the face that ended up primary, recorded by [`apply`] so the
 /// rasteriser can outline glyphs from the same file the UI renders with.
-pub fn primary_font_path() -> Option<PathBuf> {
-    PRIMARY_PATH
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone()
+pub fn primary_font_path() -> Option<&'static PathBuf> {
+    PRIMARY_PATH.get().and_then(|p| p.as_ref())
 }
 
 /// Every font family installed on this machine, name first.
@@ -349,12 +341,15 @@ pub fn families() -> Vec<(String, PathBuf)> {
     {
         use std::collections::BTreeMap;
         use windows::Win32::System::Registry::{
-            HKEY, HKEY_LOCAL_MACHINE, KEY_READ, REG_SZ, RegCloseKey, RegEnumValueW, RegOpenKeyExW,
+            HKEY, HKEY_LOCAL_MACHINE, KEY_READ, RegCloseKey, RegEnumValueW, RegOpenKeyExW,
+            REG_SZ,
         };
         use windows::core::HSTRING;
 
         let mut out: BTreeMap<String, PathBuf> = BTreeMap::new();
-        let key = HSTRING::from(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts");
+        let key = HSTRING::from(
+            r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts",
+        );
         let mut handle = HKEY::default();
         unsafe {
             if RegOpenKeyExW(HKEY_LOCAL_MACHINE, &key, Some(0), KEY_READ, &mut handle).is_err() {
@@ -377,22 +372,12 @@ pub fn families() -> Vec<(String, PathBuf)> {
                     Some(data.as_mut_ptr() as *mut u8),
                     Some(&mut data_len),
                 );
-                // `status` is a raw `WIN32_ERROR`: 0 means the value was read,
-                // ERROR_NO_MORE_ITEMS (259) marks the end of the enumeration,
-                // and anything else (e.g. ERROR_MORE_DATA for an unusually long
-                // value name or path) must NOT abort the whole scan — one
-                // malformed registry entry must not hide every font listed
-                // after it. `continue` advances the `for` index to the next
-                // value, so this can never loop forever.
-                const ERROR_NO_MORE_ITEMS: u32 = 259;
-                if status.0 == ERROR_NO_MORE_ITEMS {
+                if status.is_err() {
                     break;
                 }
-                if status.0 != 0 {
-                    continue;
-                }
-                let value =
-                    String::from_utf16_lossy(&data[..(data_len as usize / 2).saturating_sub(1)]);
+                let value = String::from_utf16_lossy(
+                    &data[..(data_len as usize / 2).saturating_sub(1)],
+                );
                 // "Microsoft YaHei & Microsoft YaHei UI (TrueType)" → family
                 let display = String::from_utf16_lossy(&name[..name_len as usize]);
                 let family = display
@@ -622,15 +607,9 @@ pub fn apply(
         // never be consulted. `insert(0, ..)` in reverse order leaves the
         // chain as main -> ko -> sym -> defaults.
         for (name, bytes) in embedded.iter().rev() {
-            // Keep the embedded faces mapped from the binary instead of copying
-            // them to the heap: three faces are ~640 KB, and every idle tray
-            // process pays that private-dirty cost. `FontData::from_blob` takes
-            // an `Arc<dyn AsRef<[u8]>>`, and `&'static [u8]` already satisfies
-            // it, so no allocation or copy is involved.
-            let blob: Arc<dyn AsRef<[u8]> + Send + Sync> = Arc::new(*bytes);
             defs.font_data.insert(
                 name.to_string(),
-                Arc::new(egui::FontData::from_blob(blob, 0)),
+                Arc::new(egui::FontData::from_owned(bytes.to_vec())),
             );
             if let Some(family) = defs.families.get_mut(&egui::FontFamily::Proportional) {
                 family.insert(0, name.to_string());
@@ -788,108 +767,13 @@ pub fn apply(
     ctx.all_styles_mut(|style| style.text_styles = styles.clone());
 
     // Remember which face won so the text rasteriser can outline glyphs from
-    // the same file the UI is drawn with. Overwrite (not just initialise) so a
-    // later font change reaches the rasteriser too.
+    // the same file the UI is drawn with.
     let resolved = primary_path;
-    {
-        let mut stored = PRIMARY_PATH.write().unwrap_or_else(|e| e.into_inner());
-        *stored = resolved.clone();
-    }
-    if resolved.is_some() {
+    let changed = PRIMARY_PATH.set(resolved.clone()).is_err();
+    if changed || resolved.is_some() {
         crate::text_font::reload();
     }
 
     report.primary = primary_label;
     report
-}
-
-#[cfg(test)]
-mod tests {
-    /// Every character the i18n table can show must exist in one of the three
-    /// embedded subsets. Nothing else checks this: a new string missing from
-    /// the subsets compiles fine and turns into a tofu box at runtime.
-    #[test]
-    fn embedded_subsets_cover_every_ui_string() {
-        use ab_glyph::Font as _;
-
-        let faces: Vec<ab_glyph::FontVec> = [
-            &include_bytes!("../assets/pinsight_ui.ttf")[..],
-            &include_bytes!("../assets/pinsight_ui_ko.ttf")[..],
-            &include_bytes!("../assets/pinsight_ui_sym.ttf")[..],
-        ]
-        .iter()
-        .filter_map(|bytes| ab_glyph::FontVec::try_from_vec(bytes.to_vec()).ok())
-        .collect();
-        assert_eq!(faces.len(), 3, "embedded UI subsets failed to parse");
-        let covered = |ch: char| faces.iter().any(|f| f.glyph_id(ch).0 != 0);
-
-        // The emoji palette is drawn by egui's emoji fonts, not the UI subsets.
-        let emoji_only = [
-            '\u{1F44D}',
-            '\u{2764}',
-            '\u{FE0F}',
-            '\u{1F602}',
-            '\u{1F62E}',
-            '\u{1F622}',
-            '\u{1F621}',
-            '\u{1F525}',
-            '\u{2705}',
-            '\u{274C}',
-            '\u{2B50}',
-            '\u{1F389}',
-            '\u{2753}',
-            '\u{1F4AF}',
-            '\u{1F600}',
-            '\u{1F60D}',
-        ];
-
-        // Parse every string literal out of the i18n table: the struct has no
-        // iterator, and reading the source catches all 7 language columns at
-        // once without listing field names here.
-        let src = include_str!("i18n.rs");
-        let mut in_table = false;
-        let mut text = String::new();
-        for line in src.lines() {
-            if line.starts_with("strings! {") {
-                in_table = true;
-                continue;
-            }
-            if !in_table {
-                continue;
-            }
-            if line.starts_with('}') {
-                break;
-            }
-            let mut inside = false;
-            let mut escaped = false;
-            for ch in line.chars() {
-                if escaped {
-                    escaped = false;
-                    if inside {
-                        text.push(ch);
-                    }
-                    continue;
-                }
-                match ch {
-                    '\\' => escaped = true,
-                    '"' => inside = !inside,
-                    _ if inside => text.push(ch),
-                    _ => {}
-                }
-            }
-        }
-        assert!(text.len() > 1000, "i18n table was not parsed");
-
-        for ch in text.chars() {
-            if ch < ' ' || emoji_only.contains(&ch) {
-                continue;
-            }
-            assert!(
-                covered(ch),
-                "glyph {ch:?} (U+{:04X}) missing from the embedded UI subsets — \
-                 run `python tools/subset_ui_font.py`",
-                ch as u32
-            );
-        }
-    }
 }

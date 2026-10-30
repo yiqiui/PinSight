@@ -5,63 +5,25 @@
 //! relying on egui's child viewports (which are optimised for transient
 //! windows). Each pin owns a small message-loop thread.
 
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use image::RgbaImage;
 
-/// Per-thread flag: set while a native pin's message handler is inside a
-/// *modal* UI operation (the Windows right-click `TrackPopupMenu`). Windows
-/// pumps messages on the calling thread while a modal menu is open, so a
-/// re-entrant `WM_PAINT` could otherwise hand out a second `&mut PinCtx` to
-/// the same object — undefined behaviour. Any re-entrant message during that
-/// window must see "no context" instead.
-///
-/// This lives at module scope (not inside the Windows-only `imp`) so the
-/// guard's behaviour — and the `ctx_from()` re-entrancy contract it backs —
-/// can be unit-tested on every platform the CI runs, not just Windows.
-#[cfg_attr(not(windows), allow(dead_code))]
-pub(super) mod modal_guard {
-    use std::cell::Cell;
-    thread_local! {
-        static ACTIVE: Cell<bool> = const { Cell::new(false) };
-    }
-    pub fn enter() {
-        ACTIVE.with(|v| v.set(true));
-    }
-    pub fn leave() {
-        ACTIVE.with(|v| v.set(false));
-    }
-    pub fn is_active() -> bool {
-        ACTIVE.with(|v| v.get())
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PinEvent {
     /// The user asked to copy the pin's text (a configured mouse gesture).
-    /// Only the Windows native pin window sends it.
-    #[cfg_attr(not(windows), allow(dead_code))]
     CopyText(u64),
     Close(u64),
     /// Right-click → Copy image: handled on the UI thread (clipboard).
-    /// Only the Windows native menu sends these three; the viewport pins on
-    /// other platforms have no context menu yet.
-    #[cfg_attr(not(windows), allow(dead_code))]
     Copy(u64),
     /// Right-click → Save as…: handled on the UI thread (file dialog).
-    #[cfg_attr(not(windows), allow(dead_code))]
     SaveAs(u64),
-    /// A voice-pin was asked to play its attached audio (double-click or menu).
-    #[cfg_attr(not(windows), allow(dead_code))]
-    Play(u64),
 }
 
 #[cfg(windows)]
 #[allow(unsafe_op_in_unsafe_fn)]
 mod imp {
     use std::ffi::c_void;
-    use std::path::PathBuf;
     use std::sync::Arc;
     use std::sync::mpsc::Sender;
     use std::time::Duration;
@@ -73,32 +35,32 @@ mod imp {
     use windows::Win32::Graphics::Gdi::{
         AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, BeginPaint,
         CreateCompatibleDC, CreateDIBSection, CreateSolidBrush, DIB_RGB_COLORS, DeleteDC,
-        DeleteObject, EndPaint, FrameRect, GetDC, GetMonitorInfoW, HBRUSH, HGDIOBJ, InvalidateRect,
-        MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, PAINTSTRUCT, RGBQUAD, ReleaseDC,
-        SRCCOPY, SelectObject, StretchDIBits,
+        DeleteObject, EndPaint, FrameRect, GetDC, HBRUSH, HGDIOBJ, InvalidateRect, PAINTSTRUCT,
+        RGBQUAD, ReleaseDC, SRCCOPY, SelectObject, StretchDIBits,
     };
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        GetKeyState, ReleaseCapture, SetCapture, VK_CONTROL, VK_ESCAPE, VK_LBUTTON,
+        GetKeyState, ReleaseCapture, VK_CONTROL, VK_ESCAPE,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        AppendMenuW, CREATESTRUCTW, CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, CreatePopupMenu,
-        CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow, DispatchMessageW, GWL_EXSTYLE,
-        GWLP_USERDATA, GetClientRect, GetCursorPos, GetMessageW, GetWindowLongPtrW, GetWindowRect,
+        AppendMenuW, CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, CreatePopupMenu, CreateWindowExW,
+        DefWindowProcW, DestroyMenu, DestroyWindow, DispatchMessageW, GWL_EXSTYLE, GWLP_USERDATA,
+        GetClientRect, GetCursorPos, GetMessageW, GetWindowLongPtrW, GetWindowRect, HTCAPTION,
         HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW, LWA_ALPHA, LoadCursorW, MENU_ITEM_FLAGS,
         MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, MSG, PostMessageW,
-        PostQuitMessage, RegisterClassW, SW_HIDE, SW_SHOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-        SWP_NOZORDER, SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW,
+        PostQuitMessage, RegisterClassW, SW_HIDE, SW_SHOW, SWP_NOACTIVATE, SWP_NOMOVE,
+        SWP_NOZORDER,
+        SendMessageW, SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW,
         SetWindowPos, ShowWindow, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu,
         TranslateMessage, ULW_ALPHA, UpdateLayeredWindow, WM_APP, WM_CLOSE, WM_COMMAND, WM_DESTROY,
-        WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
-        WM_MBUTTONDBLCLK, WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE, WM_PAINT,
-        WM_RBUTTONDBLCLK, WM_RBUTTONUP, WNDCLASSW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-        WS_EX_TRANSPARENT, WS_POPUP, WS_VISIBLE,
+        WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_MBUTTONDBLCLK,
+        WM_MBUTTONDOWN, WM_MOUSEWHEEL, WM_NCCREATE, WM_RBUTTONDBLCLK,
+        WM_NCLBUTTONDOWN, WM_PAINT, WM_RBUTTONUP, WNDCLASSW, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
+        WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP, WS_VISIBLE,
     };
     use windows::core::{HSTRING, PCWSTR};
 
-    use super::{PinEvent, modal_guard};
+    use super::PinEvent;
 
     const CLASS_NAME: &str = "PinSightNativePin";
     const WM_TOGGLE_PASS: u32 = WM_APP + 1;
@@ -117,24 +79,6 @@ mod imp {
     const IDM_THROUGH: usize = WM_APP as usize + 107;
     const IDM_CLOSE: usize = WM_APP as usize + 108;
     const IDM_DESTROY: usize = WM_APP as usize + 109;
-    const IDM_PLAY: usize = WM_APP as usize + 110;
-
-    /// State for left-button dragging, separated from clicking/double-clicking.
-    /// Tracking the press ourselves (instead of the modal
-    /// `SendMessage(WM_NCLBUTTONDOWN, HTCAPTION)`) is what lets double-click
-    /// messages reach the window: a modal caption drag swallows the second
-    /// click, so `WM_LBUTTONDBLCLK` never fired.
-    #[derive(Clone, Copy)]
-    struct DragState {
-        /// Cursor position (screen coords) at button-down.
-        start_x: i32,
-        start_y: i32,
-        /// Window position (screen coords) at button-down.
-        win_x: i32,
-        win_y: i32,
-        /// Set once the cursor moved past the drag threshold.
-        moved: bool,
-    }
 
     struct PinCtx {
         id: u64,
@@ -163,10 +107,6 @@ mod imp {
         layered: bool,
         on_top: bool,
         through: bool,
-        /// Attached audio note: double-click or the menu "Play" opens it.
-        audio_path: Option<PathBuf>,
-        /// Active left-button drag, if any.
-        drag: Option<DragState>,
         tx: Sender<PinEvent>,
     }
 
@@ -192,7 +132,6 @@ mod imp {
         smooth_zoom: bool,
         middle_close: bool,
         gestures: [u32; 6],
-        audio: Option<PathBuf>,
         tx: Sender<PinEvent>,
     ) -> Result<NativePin, String> {
         let (ready_tx, ready_rx) = std::sync::mpsc::channel::<isize>();
@@ -215,7 +154,6 @@ mod imp {
                     smooth_zoom,
                     middle_close,
                     gestures,
-                    audio,
                     tx,
                     ready_tx,
                 )
@@ -244,11 +182,10 @@ mod imp {
         smooth_zoom: bool,
         middle_close: bool,
         gestures: [u32; 6],
-        audio: Option<PathBuf>,
         tx: Sender<PinEvent>,
         ready_tx: Sender<isize>,
     ) {
-        let mut bgra = Vec::with_capacity((width as usize) * (height as usize) * 4);
+        let mut bgra = Vec::with_capacity((width * height * 4) as usize);
         for px in image.pixels() {
             bgra.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
         }
@@ -270,8 +207,6 @@ mod imp {
             layered: false,
             on_top: true,
             through: false,
-            audio_path: audio,
-            drag: None,
             tx,
         });
         let ctx_ptr = Box::into_raw(ctx);
@@ -281,9 +216,7 @@ mod imp {
             let class = HSTRING::from(CLASS_NAME);
             let title = HSTRING::from(format!("PinSight pin #{id}"));
             let wc = WNDCLASSW {
-                // CS_DBLCLKS is required for Windows to synthesise
-                // WM_LBUTTONDBLCLK / WM_RBUTTONDBLCLK / WM_MBUTTONDBLCLK.
-                style: CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS,
+                style: CS_HREDRAW | CS_VREDRAW,
                 lpfnWndProc: Some(wndproc),
                 cbClsExtra: 0,
                 cbWndExtra: 0,
@@ -400,7 +333,7 @@ mod imp {
 
         // The DIB is premultiplied BGRA, cleared to fully transparent.
         let px = bits as *mut u8;
-        let len = (w as usize) * (h as usize) * 4;
+        let len = (w * h * 4) as usize;
         std::ptr::write_bytes(px, 0, len);
         let opacity = ctx.opacity.clamp(0.0, 1.0);
 
@@ -431,7 +364,7 @@ mod imp {
                         continue;
                     }
                     let alpha = (1.0 - dist / m).powf(1.7) * 0.55 * opacity;
-                    let index = ((y as usize) * (w as usize) + (x as usize)) * 4;
+                    let index = ((y * w + x) * 4) as usize;
                     // Premultiplied: the RGB channels carry the shadow colour
                     // scaled by the ring's alpha, so a tinted shadow works.
                     let [sr, sg, sb] = ctx.shadow_color;
@@ -450,15 +383,13 @@ mod imp {
             let sy = ((y as f32 + 0.5) / zoom).min(sh - 1.0).max(0.0) as u32;
             for x in 0..iw {
                 let sx = ((x as f32 + 0.5) / zoom).min(sw - 1.0).max(0.0) as u32;
-                let si = ((sy as usize) * (ctx.width as usize) + (sx as usize)) * 4;
+                let si = ((sy * ctx.width + sx) * 4) as usize;
                 let b = *ctx.bgra.get(si).unwrap_or(&0) as f32;
                 let g = *ctx.bgra.get(si + 1).unwrap_or(&0) as f32;
                 let r = *ctx.bgra.get(si + 2).unwrap_or(&0) as f32;
                 let a = *ctx.bgra.get(si + 3).unwrap_or(&255) as f32;
                 let af = (a / 255.0) * opacity;
-                let di = (((y as usize) + (margin as usize)) * (w as usize)
-                    + ((x as usize) + (margin as usize)))
-                    * 4;
+                let di = (((y + margin) * w + (x + margin)) * 4) as usize;
                 *px.add(di) = (b * af).round() as u8;
                 *px.add(di + 1) = (g * af).round() as u8;
                 *px.add(di + 2) = (r * af).round() as u8;
@@ -501,55 +432,6 @@ mod imp {
         ok
     }
 
-    /// Snap a proposed window position to the nearest monitor's work area.
-    /// Within `threshold` px of an edge the window sticks to it; the window is
-    /// also kept fully on-screen so a pin can never be dragged out of reach.
-    /// Uses the *work area* (excludes the taskbar) and the nearest monitor, so
-    /// it behaves correctly on multi-monitor setups and negative coordinates.
-    unsafe fn snap_position(hwnd: HWND, x: i32, y: i32, w: i32, h: i32) -> (i32, i32) {
-        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-        let mut info = MONITORINFO {
-            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-            ..Default::default()
-        };
-        if !GetMonitorInfoW(monitor, &mut info).as_bool() {
-            return (x, y);
-        }
-        let work = info.rcWork;
-        snap_to_bounds(x, y, w, h, work.left, work.top, work.right, work.bottom)
-    }
-
-    /// Pure snapping math, split out so the edge/threshold/clamp behaviour can
-    /// be unit-tested without a real monitor.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn snap_to_bounds(
-        x: i32,
-        y: i32,
-        w: i32,
-        h: i32,
-        left: i32,
-        top: i32,
-        right: i32,
-        bottom: i32,
-    ) -> (i32, i32) {
-        const THRESHOLD: i32 = 12;
-        let mut nx = x;
-        let mut ny = y;
-        if (nx - left).abs() <= THRESHOLD {
-            nx = left;
-        } else if ((right - (nx + w)).abs()) <= THRESHOLD {
-            nx = right - w;
-        }
-        if (ny - top).abs() <= THRESHOLD {
-            ny = top;
-        } else if ((bottom - (ny + h)).abs()) <= THRESHOLD {
-            ny = bottom - h;
-        }
-        nx = nx.clamp(left, right - w);
-        ny = ny.clamp(top, bottom - h);
-        (nx, ny)
-    }
-
     /// Resize the window for the current zoom (the shadow margin is included).
     unsafe fn resize_for_zoom(hwnd: HWND, ctx: &PinCtx) {
         let margin = if ctx.shadow { SHADOW_MARGIN } else { 0 };
@@ -564,21 +446,6 @@ mod imp {
             h,
             SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
         );
-    }
-
-    /// Push a zoom/opacity/content change to screen.
-    ///
-    /// A layered pin never repaints through `WM_PAINT` — its pixels are
-    /// already composited by `UpdateLayeredWindow` — so every change must
-    /// resubmit them; a plain pin just invalidates and lets `WM_PAINT`
-    /// redraw. Skipping this after a wheel zoom is what made gesture zoom
-    /// look like it did nothing (issue #1: "贴图滚轮缩放异常").
-    unsafe fn repaint_pin(hwnd: HWND, ctx: &PinCtx) {
-        if ctx.layered {
-            let _ = apply_layered(hwnd, ctx);
-        } else {
-            let _ = InvalidateRect(Some(hwnd), None, false);
-        }
     }
 
     /// Zoom while keeping the image point under the cursor in place.
@@ -603,7 +470,15 @@ mod imp {
         let h = (ctx.height as f32 * new).round().max(24.0) as i32 + margin * 2;
         let x = pt.x - margin - (img_x * new).round() as i32;
         let y = pt.y - margin - (img_y * new).round() as i32;
-        let _ = SetWindowPos(hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            x,
+            y,
+            w,
+            h,
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        );
     }
 
     /// Rotate the image 90° in place, swapping the stored dimensions.
@@ -657,12 +532,6 @@ mod imp {
 
     unsafe fn ctx_from(hwnd: HWND) -> Option<&'static mut PinCtx> {
         unsafe {
-            // Do not fabricate a second `&mut` while a modal menu owns the
-            // thread. Re-entrant WM_PAINT/WM_* simply see no context.
-            #[cfg(windows)]
-            if modal_guard::is_active() {
-                return None;
-            }
             let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut PinCtx;
             ptr.as_mut()
         }
@@ -689,15 +558,6 @@ mod imp {
             IDM_SAVE_AS,
             &HSTRING::from(t.pin_menu_save_as),
         );
-        // A voice note pins with an attached audio file: offer to play it.
-        if ctx.audio_path.is_some() {
-            let _ = AppendMenuW(
-                menu,
-                flags(MENU_ITEM_FLAGS(0)),
-                IDM_PLAY,
-                &HSTRING::from(t.pin_menu_play),
-            );
-        }
         let _ = AppendMenuW(menu, MENU_ITEM_FLAGS(MF_SEPARATOR.0), 0, &HSTRING::new());
 
         // Zoom presets as a submenu.
@@ -767,11 +627,6 @@ mod imp {
         let _ = GetCursorPos(&mut point);
         // Without this the menu can stay open when it loses focus.
         let _ = SetForegroundWindow(hwnd);
-        // `TrackPopupMenu(TPM_RETURNCMD)` runs a nested message loop on this
-        // thread: WM_PAINT and other messages reach `wndproc` again while the
-        // `&mut PinCtx` passed to `show_menu` is live. Block re-entrant access
-        // for the duration so no second alias can be created.
-        modal_guard::enter();
         let picked = TrackPopupMenu(
             menu,
             TPM_LEFTALIGN | TPM_RETURNCMD | TPM_RIGHTBUTTON,
@@ -781,7 +636,6 @@ mod imp {
             hwnd,
             None,
         );
-        modal_guard::leave();
         let _ = DestroyMenu(zoom_menu);
         let _ = DestroyMenu(menu);
         if picked.0 != 0 {
@@ -797,9 +651,6 @@ mod imp {
             IDM_SAVE_AS => {
                 let _ = ctx.tx.send(PinEvent::SaveAs(ctx.id));
             }
-            IDM_PLAY => {
-                let _ = ctx.tx.send(PinEvent::Play(ctx.id));
-            }
             IDM_ZOOM_25 | IDM_ZOOM_50 | IDM_ZOOM_100 | IDM_ZOOM_200 => {
                 let zoom = match cmd {
                     IDM_ZOOM_25 => 0.25,
@@ -809,7 +660,11 @@ mod imp {
                 };
                 ctx.zoom = zoom;
                 resize_for_zoom(hwnd, ctx);
-                repaint_pin(hwnd, ctx);
+                if ctx.layered {
+                    let _ = apply_layered(hwnd, ctx);
+                } else {
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                }
             }
             IDM_ON_TOP => {
                 ctx.on_top = !ctx.on_top;
@@ -818,8 +673,6 @@ mod imp {
                 } else {
                     HWND_NOTOPMOST
                 };
-                // NOTE: do NOT pass SWP_NOZORDER here — it makes Win32 ignore
-                // hWndInsertAfter, which would leave the topmost state unchanged.
                 let _ = SetWindowPos(
                     hwnd,
                     Some(insert),
@@ -827,7 +680,7 @@ mod imp {
                     0,
                     0,
                     0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                    SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
                 );
             }
             IDM_THROUGH => {
@@ -853,129 +706,105 @@ mod imp {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> LRESULT {
-        /// What a configured mouse gesture does to a pin.
-        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-        enum PinAction {
-            Zoom,
-            Opacity,
-            Close,
-            Reset,
-            Thumbnail,
-            CopyText,
-        }
+/// What a configured mouse gesture does to a pin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PinAction {
+    Zoom,
+    Opacity,
+    Close,
+    Reset,
+    Thumbnail,
+    CopyText,
+}
 
-        /// Match a mouse event against the configured bindings.
-        ///
-        /// `button` is 0 = wheel, 1 = left, 2 = middle, 3 = right. `double_click`
-        /// selects the double-click variant. Returns `None` when nothing matches, so
-        /// the caller can fall back to its legacy behaviour.
-        fn pin_gesture_action(
-            ctx: &PinCtx,
-            modifier: u32,
-            button: u32,
-            double_click: bool,
-        ) -> Option<PinAction> {
-            const ACTIONS: [PinAction; 6] = [
-                PinAction::Zoom,
-                PinAction::Opacity,
-                PinAction::Close,
-                PinAction::Reset,
-                PinAction::Thumbnail,
-                PinAction::CopyText,
-            ];
-            let keys = [(VK_CONTROL.0 as i32, 1u32), (0x10, 2), (0x12, 3)];
-            let held = |mask: u32| -> bool {
-                if mask == 0 {
-                    return true;
-                }
-                keys.iter()
-                    .filter(|(_, m)| *m == mask)
-                    .all(|(vk, _)| unsafe { GetKeyState(*vk) } < 0)
-            };
-            for (index, encoded) in ctx.gestures.iter().enumerate() {
-                let gesture = crate::config::Gesture::decode(*encoded);
-                let want_mod = match gesture.modifier {
-                    crate::config::GestureMod::None => 0,
-                    crate::config::GestureMod::Ctrl => 1,
-                    crate::config::GestureMod::Shift => 2,
-                    crate::config::GestureMod::Alt => 3,
-                };
-                let want_button = match gesture.button {
-                    crate::config::GestureButton::Wheel => 0,
-                    crate::config::GestureButton::Left => 1,
-                    crate::config::GestureButton::Middle => 2,
-                    crate::config::GestureButton::Right => 3,
-                };
-                if want_button != button || gesture.double_click != double_click {
-                    continue;
-                }
-                if want_mod != 0 && !held(want_mod) {
-                    continue;
-                }
-                // "No modifier" must really mean *no* modifier: Ctrl+middle would
-                // otherwise also trigger the plain middle binding.
-                if want_mod == 0 && modifier != 0 {
-                    continue;
-                }
-                return Some(ACTIONS[index]);
-            }
-            None
+/// Match a mouse event against the configured bindings.
+///
+/// `button` is 0 = wheel, 1 = left, 2 = middle, 3 = right. `double_click`
+/// selects the double-click variant. Returns `None` when nothing matches, so
+/// the caller can fall back to its legacy behaviour.
+fn pin_gesture_action(
+    ctx: &PinCtx,
+    modifier: u32,
+    button: u32,
+    double_click: bool,
+) -> Option<PinAction> {
+    const ACTIONS: [PinAction; 6] = [
+        PinAction::Zoom,
+        PinAction::Opacity,
+        PinAction::Close,
+        PinAction::Reset,
+        PinAction::Thumbnail,
+        PinAction::CopyText,
+    ];
+    let keys = [
+        (VK_CONTROL.0 as i32, 1u32),
+        (0x10, 2),
+        (0x12, 3),
+    ];
+    let held = |mask: u32| -> bool {
+        if mask == 0 {
+            return true;
         }
-
-        /// The modifier currently held at the time of a mouse event, encoded the
-        /// same way `pin_gesture_action` expects it: 1 = Ctrl, 2 = Shift,
-        /// 3 = Alt, 0 = none. This is what makes a plain binding refuse to fire
-        /// while a modifier is down, and lets a modified binding ignore the
-        /// plain one.
-        fn current_gesture_modifier() -> u32 {
-            let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
-            let shift = unsafe { GetKeyState(0x10) } < 0;
-            let alt = unsafe { GetKeyState(0x12) } < 0;
-            if ctrl {
-                1
-            } else if shift {
-                2
-            } else if alt {
-                3
-            } else {
-                0
-            }
+        keys.iter()
+            .filter(|(_, m)| *m == mask)
+            .all(|(vk, _)| unsafe { GetKeyState(*vk) } < 0)
+    };
+    for (index, encoded) in ctx.gestures.iter().enumerate() {
+        let gesture = crate::config::Gesture::decode(*encoded);
+        let want_mod = match gesture.modifier {
+            crate::config::GestureMod::None => 0,
+            crate::config::GestureMod::Ctrl => 1,
+            crate::config::GestureMod::Shift => 2,
+            crate::config::GestureMod::Alt => 3,
+        };
+        let want_button = match gesture.button {
+            crate::config::GestureButton::Wheel => 0,
+            crate::config::GestureButton::Left => 1,
+            crate::config::GestureButton::Middle => 2,
+            crate::config::GestureButton::Right => 3,
+        };
+        if want_button != button || gesture.double_click != double_click {
+            continue;
         }
-
-        /// Run one pin action. Kept out of the window procedure so the match arms stay
-        /// readable.
-        unsafe fn run_pin_action(hwnd: HWND, ctx: &mut PinCtx, action: PinAction) {
-            match action {
-                PinAction::Close => {
-                    let _ = DestroyWindow(hwnd);
-                }
-                PinAction::Reset => {
-                    ctx.zoom = 1.0;
-                    ctx.opacity = 1.0;
-                    resize_for_zoom(hwnd, ctx);
-                    // Restore the uniform window alpha a plain pin may have
-                    // been left at; layered pins pick opacity up in
-                    // `apply_layered` below.
-                    if !ctx.layered {
-                        let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
-                    }
-                    repaint_pin(hwnd, ctx);
-                }
-                PinAction::Thumbnail => {
-                    // Shrink to a quarter of the current size, and back.
-                    let small = ctx.zoom <= 0.35;
-                    ctx.zoom = if small { 1.0 } else { 0.25 };
-                    resize_for_zoom(hwnd, ctx);
-                    repaint_pin(hwnd, ctx);
-                }
-                PinAction::CopyText => {
-                    let _ = ctx.tx.send(PinEvent::CopyText(ctx.id));
-                }
-                PinAction::Zoom | PinAction::Opacity => {}
-            }
+        if want_mod != 0 && !held(want_mod) {
+            continue;
         }
+        // "No modifier" must really mean *no* modifier: Ctrl+middle would
+        // otherwise also trigger the plain middle binding.
+        if want_mod == 0 && modifier != 0 {
+            continue;
+        }
+        return Some(ACTIONS[index]);
+    }
+    None
+}
 
-        match msg {
+/// Run one pin action. Kept out of the window procedure so the match arms stay
+/// readable.
+unsafe fn run_pin_action(hwnd: HWND, ctx: &mut PinCtx, action: PinAction) {
+    match action {
+        PinAction::Close => {
+            let _ = DestroyWindow(hwnd);
+        }
+        PinAction::Reset => {
+            ctx.zoom = 1.0;
+            ctx.opacity = 1.0;
+            resize_for_zoom(hwnd, ctx);
+        }
+        PinAction::Thumbnail => {
+            // Shrink to a quarter of the current size, and back.
+            let small = ctx.zoom <= 0.35;
+            ctx.zoom = if small { 1.0 } else { 0.25 };
+            resize_for_zoom(hwnd, ctx);
+        }
+        PinAction::CopyText => {
+            let _ = ctx.tx.send(PinEvent::CopyText(ctx.id));
+        }
+        PinAction::Zoom | PinAction::Opacity => {}
+    }
+}
+
+match msg {
             WM_NCCREATE => {
                 let cs = lparam.0 as *const CREATESTRUCTW;
                 if let Some(cs) = cs.as_ref() {
@@ -995,102 +824,18 @@ mod imp {
             }
             WM_ERASEBKGND => LRESULT(1),
             WM_LBUTTONDOWN => {
-                // Track the press ourselves instead of entering the modal
-                // caption drag. A modal drag swallows the second click, so
-                // WM_LBUTTONDBLCLK (voice playback / configured gestures) never
-                // arrived. Here we only remember the origin; movement past a
-                // small threshold starts a real drag in WM_MOUSEMOVE.
-                let mut pt = POINT::default();
-                let _ = GetCursorPos(&mut pt);
-                let mut rect = RECT::default();
-                let _ = GetWindowRect(hwnd, &mut rect);
-                if let Some(ctx) = ctx_from(hwnd) {
-                    ctx.drag = Some(DragState {
-                        start_x: pt.x,
-                        start_y: pt.y,
-                        win_x: rect.left,
-                        win_y: rect.top,
-                        moved: false,
-                    });
-                }
-                let _ = SetCapture(hwnd);
-                LRESULT(0)
-            }
-            WM_MOUSEMOVE => {
-                // A modal popup (e.g. the right-click menu) can swallow the
-                // WM_LBUTTONUP, leaving a stale drag that makes the pin follow
-                // the cursor on empty movement. The authoritative state is the
-                // physical button, so clear the drag if it is no longer held.
-                if unsafe { GetKeyState(VK_LBUTTON.0 as i32) } >= 0 {
-                    if let Some(ctx) = ctx_from(hwnd) {
-                        if ctx.drag.take().is_some() {
-                            let _ = ReleaseCapture();
-                        }
-                    }
-                    return LRESULT(0);
-                }
-                if let Some(ctx) = ctx_from(hwnd) {
-                    if let Some(mut drag) = ctx.drag {
-                        let mut pt = POINT::default();
-                        let _ = GetCursorPos(&mut pt);
-                        let dx = pt.x - drag.start_x;
-                        let dy = pt.y - drag.start_y;
-                        // Ignore jitter: a click is not a drag until the cursor
-                        // travels far enough. This threshold is what keeps a
-                        // double-click from also moving the pin.
-                        if !drag.moved && (dx.abs() > 4 || dy.abs() > 4) {
-                            drag.moved = true;
-                        }
-                        if drag.moved {
-                            let mut rect = RECT::default();
-                            let _ = GetWindowRect(hwnd, &mut rect);
-                            let ww = (rect.right - rect.left).max(1);
-                            let hh = (rect.bottom - rect.top).max(1);
-                            let (px, py) =
-                                snap_position(hwnd, drag.win_x + dx, drag.win_y + dy, ww, hh);
-                            let _ = SetWindowPos(
-                                hwnd,
-                                None,
-                                px,
-                                py,
-                                0,
-                                0,
-                                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
-                            );
-                        }
-                        ctx.drag = Some(drag);
-                    }
-                }
-                LRESULT(0)
-            }
-            WM_LBUTTONUP => {
-                // End the press. Only cleanup here — left-button *actions* are
-                // the double-click branch's job. Firing a single-click gesture
-                // on this message would double-fire ahead of WM_LBUTTONDBLCLK
-                // (the standard sequence is DOWN, UP, DBLCLK, UP).
-                if let Some(ctx) = ctx_from(hwnd) {
-                    ctx.drag = None;
-                }
                 let _ = ReleaseCapture();
+                let _ = SendMessageW(
+                    hwnd,
+                    WM_NCLBUTTONDOWN,
+                    Some(WPARAM(HTCAPTION as usize)),
+                    Some(LPARAM(0)),
+                );
                 LRESULT(0)
             }
             // Double-click variants: the single-click handlers below must not
             // also fire, so a double-click swallows the press.
             m if m == WM_LBUTTONDBLCLK || m == WM_MBUTTONDBLCLK || m == WM_RBUTTONDBLCLK => {
-                // With CS_DBLCLKS set, Windows now delivers these messages —
-                // previously the modal caption drag swallowed them, so voice
-                // playback and double-click gestures never fired.
-                let _ = ReleaseCapture();
-                // A voice note plays on the primary (left) double-click instead
-                // of running the configured gesture.
-                if m == WM_LBUTTONDBLCLK {
-                    if let Some(ctx) = ctx_from(hwnd) {
-                        if ctx.audio_path.is_some() {
-                            let _ = ctx.tx.send(PinEvent::Play(ctx.id));
-                            return LRESULT(0);
-                        }
-                    }
-                }
                 let button = if m == WM_LBUTTONDBLCLK {
                     1
                 } else if m == WM_MBUTTONDBLCLK {
@@ -1099,32 +844,22 @@ mod imp {
                     3
                 };
                 if let Some(ctx) = ctx_from(hwnd) {
-                    if let Some(action) =
-                        pin_gesture_action(ctx, current_gesture_modifier(), button, true)
-                    {
+                    if let Some(action) = pin_gesture_action(ctx, 0, button, true) {
                         run_pin_action(hwnd, ctx, action);
                     }
                 }
                 LRESULT(0)
             }
             WM_MBUTTONDOWN => {
-                // A configured middle binding wins (default: Reset); only an
-                // unbound middle click falls back to the legacy
-                // "middle click closes the pin" setting.
-                match ctx_from(hwnd) {
-                    Some(ctx) => {
-                        match pin_gesture_action(ctx, current_gesture_modifier(), 2, false) {
-                            None => {
-                                if ctx.middle_close {
-                                    let _ = DestroyWindow(hwnd);
-                                }
-                            }
-                            Some(action) => run_pin_action(hwnd, ctx, action),
-                        }
-                    }
-                    None => {
-                        let _ = DestroyWindow(hwnd);
-                    }
+                let close = ctx_from(hwnd)
+                    .map(|c| {
+                        pin_gesture_action(c, 0, 2, false)
+                            .map(|a| a == PinAction::Close)
+                            .unwrap_or(c.middle_close)
+                    })
+                    .unwrap_or(true);
+                if close {
+                    let _ = DestroyWindow(hwnd);
                 }
                 LRESULT(0)
             }
@@ -1167,9 +902,10 @@ mod imp {
                         }
                         0x35 => {
                             for px in ctx.bgra.chunks_exact_mut(4) {
-                                let l =
-                                    (px[0] as u32 * 29 + px[1] as u32 * 150 + px[2] as u32 * 77)
-                                        / 256;
+                                let l = (px[0] as u32 * 29
+                                    + px[1] as u32 * 150
+                                    + px[2] as u32 * 77)
+                                    / 256;
                                 px[0] = l as u8;
                                 px[1] = l as u8;
                                 px[2] = l as u8;
@@ -1188,24 +924,20 @@ mod imp {
                     };
                     if changed {
                         resize_for_zoom(hwnd, ctx);
-                        repaint_pin(hwnd, ctx);
+                        if ctx.layered {
+                            let _ = apply_layered(hwnd, ctx);
+                        } else {
+                            let _ = InvalidateRect(Some(hwnd), None, false);
+                        }
                     }
                 }
                 LRESULT(0)
             }
             WM_MOUSEWHEEL => {
                 if let Some(ctx) = ctx_from(hwnd) {
-                    // Zooming changes size/position; any in-progress drag's
-                    // recorded origin would be stale and snap the window back
-                    // on the next mouse move. Abandon the drag on zoom.
-                    if ctx.drag.take().is_some() {
-                        let _ = ReleaseCapture();
-                    }
                     let delta = ((wparam.0 >> 16) & 0xffff) as i16 as f32 / 120.0;
                     // A configured binding wins over the legacy flags.
-                    if let Some(action) =
-                        pin_gesture_action(ctx, current_gesture_modifier(), 0, false)
-                    {
+                    if let Some(action) = pin_gesture_action(ctx, 0, 0, false) {
                         match action {
                             PinAction::Zoom => {
                                 let old = ctx.zoom;
@@ -1218,9 +950,6 @@ mod imp {
                                     } else {
                                         resize_for_zoom(hwnd, ctx);
                                     }
-                                    // Resize alone leaves a layered pin's
-                                    // pixels stale — resubmit them.
-                                    repaint_pin(hwnd, ctx);
                                 }
                             }
                             PinAction::Opacity => {
@@ -1240,15 +969,6 @@ mod imp {
                                 ctx.zoom = 1.0;
                                 ctx.opacity = 1.0;
                                 resize_for_zoom(hwnd, ctx);
-                                if !ctx.layered {
-                                    let _ = SetLayeredWindowAttributes(
-                                        hwnd,
-                                        COLORREF(0),
-                                        255,
-                                        LWA_ALPHA,
-                                    );
-                                }
-                                repaint_pin(hwnd, ctx);
                             }
                             _ => {}
                         }
@@ -1278,7 +998,11 @@ mod imp {
                             } else {
                                 resize_for_zoom(hwnd, ctx);
                             }
-                            repaint_pin(hwnd, ctx);
+                            if ctx.layered {
+                                let _ = apply_layered(hwnd, ctx);
+                            } else {
+                                let _ = InvalidateRect(Some(hwnd), None, false);
+                            }
                         }
                     }
                 }
@@ -1401,24 +1125,6 @@ mod imp {
         }
     }
 
-    /// Move the window without resizing, raising or activating it (used by the
-    /// tray's tile / snap-to-grid actions).
-    pub fn move_to(hwnd: isize, x: i32, y: i32) {
-        if hwnd != 0 {
-            unsafe {
-                let _ = SetWindowPos(
-                    HWND(hwnd as *mut c_void),
-                    None,
-                    x,
-                    y,
-                    0,
-                    0,
-                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
-                );
-            }
-        }
-    }
-
     /// Show or hide the pin window.
     pub fn set_visible(hwnd: isize, visible: bool) {
         if hwnd != 0 {
@@ -1448,13 +1154,8 @@ pub struct Pin {
     pub height: u32,
     pub zoom: f32,
     pub passthrough: bool,
-    /// Logical visibility, mirrored from `set_visible`. Used by headless
-    /// capture to hide only pins that were actually on screen.
-    visible: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// Which group this pin belongs to (see `config::PinGroup`).
     pub group: u32,
-    /// Attached audio note (a voice pin). `None` for ordinary image pins.
-    pub audio_path: Option<PathBuf>,
     #[cfg(windows)]
     native: imp::NativePin,
 }
@@ -1479,7 +1180,6 @@ impl Pin {
         middle_close: bool,
         gestures: [u32; 6],
         group: u32,
-        audio: Option<PathBuf>,
         tx: std::sync::mpsc::Sender<PinEvent>,
     ) -> Result<Self, String> {
         #[cfg(windows)]
@@ -1500,7 +1200,6 @@ impl Pin {
                 smooth_zoom,
                 middle_close,
                 gestures,
-                audio.clone(),
                 tx,
             )?;
             Ok(Self {
@@ -1512,9 +1211,7 @@ impl Pin {
                 height,
                 zoom: 1.0,
                 passthrough: false,
-                visible: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
                 group,
-                audio_path: audio,
                 native,
             })
         }
@@ -1532,18 +1229,8 @@ impl Pin {
             let _ = middle_close;
             let _ = gestures;
             let _ = group;
-            let vp = crate::pin_viewport::ViewportPin::new(
-                id,
-                image.clone(),
-                x,
-                y,
-                width,
-                height,
-                // Cloned: the viewport takes ownership of one copy and the pin
-                // keeps another for its `audio_path` field below.
-                audio.clone(),
-                tx,
-            );
+            let vp =
+                crate::pin_viewport::ViewportPin::new(id, image.clone(), x, y, width, height, tx);
             Ok(Self {
                 id,
                 image,
@@ -1553,9 +1240,7 @@ impl Pin {
                 height,
                 zoom: 1.0,
                 passthrough: false,
-                visible: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
                 group,
-                audio_path: audio,
                 vp,
             })
         }
@@ -1583,26 +1268,8 @@ impl Pin {
         imp::focus(self.native.hwnd);
     }
 
-    /// Move the pin and keep the stored position in sync (it is reused when a
-    /// closed pin is restored).
-    pub fn move_to(&mut self, x: i32, y: i32) {
-        self.x = x;
-        self.y = y;
-        #[cfg(windows)]
-        imp::move_to(self.native.hwnd, x, y);
-        #[cfg(not(windows))]
-        self.vp.set_position(x, y);
-    }
-
-    /// Whether the pin is currently on screen (logical state).
-    pub fn is_visible(&self) -> bool {
-        self.visible.load(std::sync::atomic::Ordering::Relaxed)
-    }
-
     /// Show or hide the pin window.
     pub fn set_visible(&mut self, visible: bool) {
-        self.visible
-            .store(visible, std::sync::atomic::Ordering::Relaxed);
         #[cfg(windows)]
         imp::set_visible(self.native.hwnd, visible);
         #[cfg(not(windows))]
@@ -1616,101 +1283,5 @@ impl Pin {
     #[cfg(not(windows))]
     pub fn show_viewport(&mut self, ctx: &eframe::egui::Context) {
         self.vp.show(ctx);
-    }
-}
-
-#[cfg(test)]
-mod modal_guard_tests {
-    use super::modal_guard;
-
-    #[test]
-    fn modal_guard_blocks_reentrant_context_access() {
-        assert!(!modal_guard::is_active());
-        modal_guard::enter();
-        assert!(
-            modal_guard::is_active(),
-            "a modal menu must suppress ctx_from"
-        );
-        modal_guard::leave();
-        assert!(
-            !modal_guard::is_active(),
-            "the guard must always be released"
-        );
-    }
-}
-
-#[cfg(all(test, windows))]
-mod snap_tests {
-    use super::imp::snap_to_bounds;
-
-    #[test]
-    fn snaps_when_close_to_edges() {
-        // Work area (0,0)-(1920,1040); window 200x100.
-        assert_eq!(snap_to_bounds(8, 500, 200, 100, 0, 0, 1920, 1040), (0, 500));
-        assert_eq!(
-            snap_to_bounds(1910, 500, 200, 100, 0, 0, 1920, 1040),
-            (1720, 500)
-        );
-        assert_eq!(snap_to_bounds(500, 5, 200, 100, 0, 0, 1920, 1040), (500, 0));
-        assert_eq!(
-            snap_to_bounds(500, 1030, 200, 100, 0, 0, 1920, 1040),
-            (500, 940)
-        );
-    }
-
-    #[test]
-    fn leaves_a_window_in_the_middle_alone() {
-        assert_eq!(
-            snap_to_bounds(700, 400, 200, 100, 0, 0, 1920, 1040),
-            (700, 400)
-        );
-    }
-
-    #[test]
-    fn hard_clamps_a_fling_off_screen() {
-        // Beyond the threshold but past the work area → clamped fully on-screen.
-        assert_eq!(
-            snap_to_bounds(-500, -500, 200, 100, 0, 0, 1920, 1040),
-            (0, 0)
-        );
-        assert_eq!(
-            snap_to_bounds(5000, 5000, 200, 100, 0, 0, 1920, 1040),
-            (1720, 940)
-        );
-    }
-
-    #[test]
-    fn handles_negative_multi_monitor_work_area() {
-        // A secondary monitor to the left of the primary has negative x.
-        assert_eq!(
-            snap_to_bounds(-1912, 100, 200, 100, -1920, 0, 0, 1040),
-            (-1920, 100)
-        );
-        assert_eq!(
-            snap_to_bounds(-100, 100, 200, 100, -1920, 0, 0, 1040),
-            (-200, 100)
-        );
-    }
-}
-
-/// Pure helper: which currently-visible pins must be hidden for a clean
-/// headless capture, recorded as (id, previous_visible) so they can be
-/// restored afterwards. Invisible pins are left alone.
-pub fn capture_hidden_snapshot(pins: &[(u64, bool)]) -> Vec<(u64, bool)> {
-    pins.iter()
-        .filter(|(_, visible)| *visible)
-        .copied()
-        .collect()
-}
-
-#[cfg(test)]
-mod capture_visibility_tests {
-    use super::capture_hidden_snapshot;
-
-    #[test]
-    fn hides_only_visible_pins_and_records_previous_state() {
-        let pins = [(1, true), (2, false), (3, true)];
-        assert_eq!(capture_hidden_snapshot(&pins), vec![(1, true), (3, true)]);
-        assert!(capture_hidden_snapshot(&[(9, false)]).is_empty());
     }
 }

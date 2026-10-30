@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use image::{RgbImage, RgbaImage};
+use image::{RgbaImage, RgbImage};
 use serde::{Deserialize, Serialize};
 
 /// Timestamp used in generated file names.
@@ -24,9 +24,6 @@ pub struct SaveOptions {
     pub template: String,
     /// Encoder quality, 1–100. Ignored by PNG.
     pub quality: u8,
-    /// If set (and the format is JPEG), lower quality until the file fits in
-    /// this many KiB. Lossless formats cannot honour a size target.
-    pub max_kb: Option<usize>,
     /// Image format of the written file.
     pub format: ImageFormat,
     /// Title of the active window, available to the template as `%title%`.
@@ -84,7 +81,6 @@ impl Default for SaveOptions {
         Self {
             template: crate::naming::DEFAULT_TEMPLATE.to_string(),
             quality: 90,
-            max_kb: None,
             format: ImageFormat::Png,
             title: String::new(),
             decorations: crate::decorate::Decorations::default(),
@@ -97,7 +93,11 @@ impl Default for SaveOptions {
 /// The stem is expanded and sanitised, so a window title with a colon in it
 /// still yields a writable path. When the target exists, a counter is added
 /// rather than overwriting the earlier shot.
-pub fn save_image(image: &RgbaImage, dir: &Path, options: &SaveOptions) -> anyhow::Result<PathBuf> {
+pub fn save_image(
+    image: &RgbaImage,
+    dir: &Path,
+    options: &SaveOptions,
+) -> anyhow::Result<PathBuf> {
     std::fs::create_dir_all(dir)?;
     // Apply border / shadow / watermark before any format-specific encoding.
     // Skip the clone entirely when nothing is requested, so the common path is
@@ -115,56 +115,21 @@ pub fn save_image(image: &RgbaImage, dir: &Path, options: &SaveOptions) -> anyho
             let mut rgb = RgbImage::new(image.width(), image.height());
             for (out, src) in rgb.pixels_mut().zip(image.pixels()) {
                 let alpha = src.0[3] as u32;
-                let blend =
-                    |c: u8| -> u8 { ((c as u32 * alpha + 255 * (255 - alpha)) / 255) as u8 };
+                let blend = |c: u8| -> u8 {
+                    ((c as u32 * alpha + 255 * (255 - alpha)) / 255) as u8
+                };
                 out.0 = [blend(src.0[0]), blend(src.0[1]), blend(src.0[2])];
             }
-            // Encode into memory so a size target can retry at lower quality
-            // and, if needed, a smaller size. Writing straight to the file
-            // would leave a half-written image when a retry was needed.
-            let target_bytes = options.max_kb.map(|kb| kb.saturating_mul(1024));
-            let mut quality = options.quality.clamp(1, 100);
-            let mut current = rgb;
-            let bytes = loop {
-                let mut cursor = std::io::Cursor::new(Vec::new());
-                {
-                    let mut jpeg =
-                        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut cursor, quality);
-                    jpeg.encode(
-                        current.as_raw(),
-                        current.width(),
-                        current.height(),
-                        image::ExtendedColorType::Rgb8,
-                    )?;
-                }
-                let encoded = cursor.into_inner();
-                let Some(limit) = target_bytes else {
-                    break encoded;
-                };
-                if encoded.len() <= limit {
-                    break encoded;
-                }
-                // First lower quality; once at the floor, shrink the image.
-                // Pure noise cannot reach a tiny byte budget at quality 10
-                // alone, so without the resize step the cap would silently
-                // fail for exactly the images that need it most.
-                if quality > 10 {
-                    quality = quality.saturating_sub(8).max(10);
-                    continue;
-                }
-                if current.width() <= 16 || current.height() <= 16 {
-                    break encoded; // as small as we can make it
-                }
-                let nw = ((current.width() as f32 * 0.85).round() as u32).max(16);
-                let nh = ((current.height() as f32 * 0.85).round() as u32).max(16);
-                current = image::imageops::resize(
-                    &current,
-                    nw,
-                    nh,
-                    image::imageops::FilterType::Triangle,
-                );
-            };
-            std::fs::write(&path, &bytes)?;
+            let mut jpeg = image::codecs::jpeg::JpegEncoder::new_with_quality(
+                std::fs::File::create(&path)?,
+                options.quality.clamp(1, 100),
+            );
+            jpeg.encode(
+                rgb.as_raw(),
+                rgb.width(),
+                rgb.height(),
+                image::ExtendedColorType::Rgb8,
+            )?;
         }
         ImageFormat::Webp => {
             image::DynamicImage::ImageRgba8(image.clone())
@@ -230,10 +195,6 @@ pub fn trim_working_set() {}
 /// Plays a user-selected sound file when one is configured and exists;
 /// otherwise falls back to the default system beep. A no-op off Windows.
 pub fn play_notification(sound_file: Option<&Path>) {
-    // Off Windows this is a no-op, so the argument is deliberately unused
-    // there (`clippy -D warnings` on the Linux CI would flag it otherwise).
-    #[cfg(not(windows))]
-    let _ = sound_file;
     #[cfg(windows)]
     {
         if let Some(path) = sound_file {
@@ -296,34 +257,6 @@ pub fn open_path(path: &Path) {
     }
 }
 
-/// Open a URL in the default browser.
-///
-/// This bypasses `egui::Context::open_url`: eframe is built with
-/// `default-features = false` here, so egui-winit's `webbrowser` feature is off
-/// and `open_url` is a silent no-op (it only logs). Shelling out to the OS
-/// opener always works.
-pub fn open_url(url: &str) {
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        // `start` treats the first quoted arg as the window title, so pass an
-        // empty title before the URL.
-        let _ = std::process::Command::new("cmd")
-            .args(["/C", "start", "", url])
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn();
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let _ = std::process::Command::new("open").arg(url).spawn();
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        let _ = std::process::Command::new("xdg-open").arg(url).spawn();
-    }
-}
-
 /// A rough "is this a virtual/remote monitor" check is unnecessary; we simply
 /// pick the monitor whose rectangle contains the point.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -358,7 +291,6 @@ mod tests {
             let options = SaveOptions {
                 template: "T_$yyyy-MM-dd$".into(),
                 quality: 90,
-                max_kb: None,
                 format,
                 title: String::new(),
                 decorations: crate::decorate::Decorations::default(),
@@ -370,46 +302,8 @@ mod tests {
                 Some(format.extension()),
                 "wrong extension for {format:?}"
             );
-            assert!(
-                !path.to_string_lossy().contains('$'),
-                "template left unexpanded"
-            );
+            assert!(!path.to_string_lossy().contains('$'), "template left unexpanded");
         }
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn jpeg_max_kb_lowers_quality_to_fit() {
-        // A noisy image compresses poorly, so a 2 KiB target forces retries.
-        let mut seed = 0x1234_5678u32;
-        let mut next = || {
-            seed ^= seed << 13;
-            seed ^= seed >> 17;
-            seed ^= seed << 5;
-            (seed & 0xFF) as u8
-        };
-        let image = RgbaImage::from_fn(160, 160, |_, _| image::Rgba([next(), next(), next(), 255]));
-        let dir = std::env::temp_dir().join(format!("pinsight-maxkb-{}", std::process::id()));
-        let base = SaveOptions {
-            template: "cap".into(),
-            quality: 95,
-            max_kb: None,
-            format: ImageFormat::Jpeg,
-            title: String::new(),
-            decorations: crate::decorate::Decorations::default(),
-        };
-        let full = save_image(&image, &dir, &base).unwrap();
-        let full_size = std::fs::metadata(&full).unwrap().len();
-        let mut capped = base.clone();
-        capped.max_kb = Some(2);
-        let small = save_image(&image, &dir, &capped).unwrap();
-        let small_size = std::fs::metadata(&small).unwrap().len();
-        assert!(full_size > 2 * 1024, "test image should exercise the cap");
-        assert!(
-            small_size <= 2 * 1024,
-            "capped file {small_size} > 2048 bytes"
-        );
-        assert!(small_size < full_size, "capped file should be smaller");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

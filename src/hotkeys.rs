@@ -3,64 +3,12 @@
 //! `global-hotkey` gives us one process-wide manager. We keep it alive for the
 //! lifetime of the app and map hotkey ids back to [`Action`]s.
 
-use std::sync::{Mutex, OnceLock};
-
 use global_hotkey::{
     GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState,
     hotkey::{Code, HotKey, Modifiers},
 };
 
 use crate::config::Hotkeys as HotkeyConfig;
-
-/// Hotkey ids pressed since the last [`Hotkeys::poll`].
-///
-/// `global-hotkey` fires its events on its own thread. If we relied on the
-/// channel alone, the press would sit there until the next egui frame — and
-/// when our window is idle, occluded or minimized there may be no frame for
-/// minutes (issue #1: "后台状态下按截图快捷键没反应"). Pushing here and
-/// waking the UI loop ourselves makes the press visible immediately.
-static PRESSED: Mutex<Vec<u32>> = Mutex::new(Vec::new());
-
-/// The egui context the event handler wakes. Set once at startup; the handler
-/// reads it dynamically so the (single, process-wide) handler always uses the
-/// current context.
-static WAKE: OnceLock<egui::Context> = OnceLock::new();
-
-/// Whether a hotkey press is waiting to be drained.
-pub fn has_pending() -> bool {
-    PRESSED.lock().map(|q| !q.is_empty()).unwrap_or(false)
-}
-
-/// Route global-hotkey events through [`PRESSED`] and wake the egui loop.
-///
-/// Must be called once during app creation, after eframe has installed its
-/// repaint callback. `global-hotkey` allows the handler to be set only once
-/// per process; repeated calls keep the first one (which is fine — it reads
-/// [`WAKE`] dynamically).
-pub fn install_wake(ctx: egui::Context) {
-    let _ = WAKE.set(ctx);
-    tracing::debug!(
-        "hotkeys: wake handler installed (wake set = {})",
-        WAKE.get().is_some()
-    );
-    GlobalHotKeyEvent::set_event_handler(Some(|event: GlobalHotKeyEvent| {
-        if event.state() == HotKeyState::Pressed {
-            tracing::debug!(id = event.id(), "hotkey press on handler thread");
-            if let Ok(mut queue) = PRESSED.lock() {
-                // Bounded: a burst of repeats while the UI loop is asleep
-                // must not grow without limit.
-                if queue.len() < 64 {
-                    queue.push(event.id());
-                }
-            }
-        }
-        // Wake the event loop even while minimized/occluded: eframe then runs
-        // the app logic pass, `poll()` drains the queue and the action fires.
-        if let Some(ctx) = WAKE.get() {
-            ctx.request_repaint();
-        }
-    }));
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
@@ -70,21 +18,6 @@ pub enum Action {
     LongCapture,
     Record,
     SaveLast,
-    /// Show or hide every open pin (the Snipaste-style F3 toggle).
-    TogglePins,
-    /// Re-grab the last selection straight to the clipboard.
-    RepeatCapture,
-    /// Open the screen colour picker (Snipaste-style eyedropper).
-    PickColor,
-    /// Snap the UI control under the cursor (smart / control-level capture).
-    CaptureControl,
-    /// Ask the vision model about the last capture (AI-era counterpart of
-    /// `SaveLast`).
-    AiLast,
-    /// Capture the selection in the frontmost app (text / table / image).
-    CaptureSelection,
-    /// Toggle one pin group's visibility; the payload is the group id.
-    ToggleGroup(u32),
 }
 
 /// Why a binding could not be installed. The UI turns these into localised
@@ -116,7 +49,7 @@ impl Hotkeys {
         }
     }
 
-    pub fn register(config: &HotkeyConfig, groups: &[crate::config::PinGroup]) -> Self {
+    pub fn register(config: &HotkeyConfig) -> Self {
         let manager = match GlobalHotKeyManager::new() {
             Ok(manager) => manager,
             Err(err) => {
@@ -130,7 +63,7 @@ impl Hotkeys {
             bindings: Vec::new(),
             failures: Vec::new(),
         };
-        hotkeys.apply(config, groups);
+        hotkeys.apply(config);
         hotkeys
     }
 
@@ -142,16 +75,16 @@ impl Hotkeys {
     /// *we* still hold. Releasing the old set on the live manager sidesteps
     /// that, and keeps us from tearing down and rebuilding a window on every
     /// rebind.
-    pub fn rebind(&mut self, config: &HotkeyConfig, groups: &[crate::config::PinGroup]) {
+    pub fn rebind(&mut self, config: &HotkeyConfig) {
         if self._manager.is_none() {
-            *self = Self::register(config, groups);
+            *self = Self::register(config);
             return;
         }
-        self.apply(config, groups);
+        self.apply(config);
     }
 
     /// Release everything currently bound, then install `config`'s set.
-    fn apply(&mut self, config: &HotkeyConfig, groups: &[crate::config::PinGroup]) {
+    fn apply(&mut self, config: &HotkeyConfig) {
         let Some(manager) = self._manager.as_ref() else {
             return;
         };
@@ -171,24 +104,9 @@ impl Hotkeys {
             (&config.long_capture, Action::LongCapture),
             (&config.record, Action::Record),
             (&config.save_last, Action::SaveLast),
-            (&config.toggle_pins, Action::TogglePins),
-            (&config.repeat_capture, Action::RepeatCapture),
-            (&config.pick_color, Action::PickColor),
-            (&config.capture_control, Action::CaptureControl),
-            (&config.ai_last, Action::AiLast),
-            (&config.capture_selection, Action::CaptureSelection),
         ];
-        // Per-group visibility toggles: one action per bound group, carrying
-        // the group id so the handler knows which set of pins to flip.
-        let group_specs: Vec<(String, Action)> = groups
-            .iter()
-            .filter(|g| !g.hotkey.trim().is_empty())
-            .map(|g| (g.hotkey.trim().to_string(), Action::ToggleGroup(g.id)))
-            .collect();
 
-        let mut all_specs: Vec<(&String, Action)> = specs.iter().map(|(t, a)| (*t, *a)).collect();
-        all_specs.extend(group_specs.iter().map(|(t, a)| (t, *a)));
-        for (text, action) in all_specs {
+        for (text, action) in specs {
             match parse_hotkey(text) {
                 Ok(hotkey) => match manager.register(hotkey) {
                     Ok(()) => self.bindings.push((hotkey, action)),
@@ -242,28 +160,8 @@ impl Hotkeys {
     }
 
     /// Drain pending hotkey events and return the actions that were pressed.
-    ///
-    /// Events arrive on two paths: the static [`PRESSED`] queue filled by the
-    /// wake handler (works while the UI loop is asleep), and — as a fallback
-    /// before the handler is installed — `global-hotkey`'s own channel.
     pub fn poll(&self) -> Vec<Action> {
         let mut actions = Vec::new();
-        let queued: Vec<u32> = match PRESSED.lock() {
-            Ok(mut queue) => std::mem::take(&mut *queue),
-            Err(_) => Vec::new(),
-        };
-        if !queued.is_empty() {
-            tracing::debug!(
-                ?queued,
-                bindings = self.bindings.len(),
-                "polling hotkey queue"
-            );
-        }
-        for id in queued {
-            if let Some((_, action)) = self.bindings.iter().find(|(hk, _)| hk.id() == id) {
-                actions.push(*action);
-            }
-        }
         while let Ok(event) = GlobalHotKeyEvent::receiver().try_recv() {
             if event.state() != HotKeyState::Pressed {
                 continue;
@@ -572,34 +470,5 @@ mod tests {
         let text = format_hotkey(&mods, egui::Key::Num7).unwrap();
         let hk = parse_hotkey(&text).unwrap();
         assert!(hk.mods.contains(Modifiers::ALT));
-    }
-
-    #[test]
-    fn poll_drains_the_wake_queue() {
-        let hk = HotKey::new(Some(Modifiers::CONTROL), Code::KeyA);
-        let hotkeys = Hotkeys {
-            _manager: None,
-            bindings: vec![(hk, Action::CaptureArea)],
-            failures: Vec::new(),
-        };
-        // What the global event handler pushes while the UI loop is asleep.
-        {
-            let mut queue = PRESSED.lock().unwrap();
-            queue.push(hk.id());
-            queue.push(999_999); // an id we never bound: ignored, not mis-mapped
-        }
-        assert_eq!(hotkeys.poll(), vec![Action::CaptureArea]);
-        // Drained, so a later poll cannot replay the same press.
-        assert!(PRESSED.lock().unwrap().is_empty());
-        assert!(hotkeys.poll().is_empty());
-    }
-
-    #[test]
-    fn wake_install_is_idempotent() {
-        // The handler/context are set through OnceCell/OnceLock: a second
-        // call (e.g. a re-created app in the same process) must not panic.
-        let ctx = egui::Context::default();
-        install_wake(ctx.clone());
-        install_wake(ctx);
     }
 }

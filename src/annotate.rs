@@ -20,14 +20,10 @@ pub enum Tool {
     Mosaic,
     Numbered,
     Text,
-    /// Measure a distance and angle: a line with a length/angle label.
-    Measure,
-    /// Freeform (lasso) selection: drag to draw an arbitrary region.
-    Lasso,
 }
 
 impl Tool {
-    pub const ALL: [Tool; 12] = [
+    pub const ALL: [Tool; 10] = [
         Tool::Select,
         Tool::Rect,
         Tool::Ellipse,
@@ -38,8 +34,6 @@ impl Tool {
         Tool::Mosaic,
         Tool::Numbered,
         Tool::Text,
-        Tool::Measure,
-        Tool::Lasso,
     ];
 
     pub fn shortcut(self) -> &'static str {
@@ -54,8 +48,6 @@ impl Tool {
             Tool::Mosaic => "M",
             Tool::Numbered => "N",
             Tool::Text => "T",
-            Tool::Measure => "G",
-            Tool::Lasso => "F",
         }
     }
 }
@@ -177,15 +169,6 @@ pub enum Annotation {
         color: [u8; 4],
         size: f32,
     },
-    /// A measurement line: `from` → `to`, annotated with its length (px) and
-    /// the angle it makes with the horizontal. Reuses the line rasteriser and
-    /// burns the readout into the image with the UI font.
-    Measure {
-        from: egui::Pos2,
-        to: egui::Pos2,
-        color: [u8; 4],
-        width: f32,
-    },
 }
 
 impl Annotation {
@@ -199,10 +182,6 @@ impl Annotation {
                 rect.y += delta.y;
             }
             Annotation::Arrow { from, to, .. } | Annotation::Line { from, to, .. } => {
-                *from += delta;
-                *to += delta;
-            }
-            Annotation::Measure { from, to, .. } => {
                 *from += delta;
                 *to += delta;
             }
@@ -284,105 +263,35 @@ pub const ACCENT: [u8; 4] = [255, 84, 96, 255];
 /// would need.
 #[derive(Debug, Default)]
 pub struct History {
-    past: Vec<HistoryEntry>,
-    future: Vec<HistoryEntry>,
-}
-
-/// One undo step: the annotation list at that moment, plus an optional snapshot
-/// of the base image. The image is only stored when it actually changed (a
-/// filter), keeping memory bounded — annotation edits store `None` and the
-/// image is left untouched on undo.
-#[derive(Debug, Default)]
-struct HistoryEntry {
-    annotations: Vec<Annotation>,
-    layers: Vec<LayerState>,
-    image: Option<RgbaImage>,
+    past: Vec<Vec<Annotation>>,
+    future: Vec<Vec<Annotation>>,
 }
 
 impl History {
     /// Deepest history kept; a long session cannot grow this without bound.
     const LIMIT: usize = 64;
 
-    /// Call *before* mutating, with the current annotations and — when the base
-    /// image is about to change (a filter) — a snapshot of it.
-    #[allow(dead_code)] // simple API kept for tests; UI uses record_layers
-    pub fn record(&mut self, current: &[Annotation], image: Option<&RgbaImage>) {
-        self.record_layers(current, &LayerStack::default(), image);
-    }
-
-    /// Like [`Self::record`], also snapshotting the layer state. Used by the
-    /// layer panel so undo restores visibility / lock / order exactly.
-    pub fn record_layers(
-        &mut self,
-        current: &[Annotation],
-        layers: &LayerStack,
-        image: Option<&RgbaImage>,
-    ) {
+    /// Call *before* mutating the list, with its current contents.
+    pub fn record(&mut self, current: &[Annotation]) {
         if self.past.len() >= Self::LIMIT {
             self.past.remove(0);
         }
-        self.past.push(HistoryEntry {
-            annotations: current.to_vec(),
-            layers: layers.snapshot(),
-            image: image.cloned(),
-        });
+        self.past.push(current.to_vec());
         self.future.clear();
     }
 
     /// Restore the previous state, if any. `current` becomes the redo target.
-    /// Returns the annotation list and, when this step carried an image
-    /// snapshot, that image.
-    #[allow(dead_code)] // covered by history tests; the UI uses undo_layers
-    pub fn undo(
-        &mut self,
-        current: &[Annotation],
-        image: &RgbaImage,
-    ) -> Option<(Vec<Annotation>, Option<RgbaImage>)> {
-        self.undo_layers(current, &LayerStack::default(), image)
-            .map(|(a, _, i)| (a, i))
-    }
-
-    /// Undo including the layer stack snapshot.
-    pub fn undo_layers(
-        &mut self,
-        current: &[Annotation],
-        layers: &LayerStack,
-        image: &RgbaImage,
-    ) -> Option<(Vec<Annotation>, Vec<LayerState>, Option<RgbaImage>)> {
+    pub fn undo(&mut self, current: &[Annotation]) -> Option<Vec<Annotation>> {
         let previous = self.past.pop()?;
-        self.future.push(HistoryEntry {
-            annotations: current.to_vec(),
-            layers: layers.snapshot(),
-            image: Some(image.clone()),
-        });
-        Some((previous.annotations, previous.layers, previous.image))
+        self.future.push(current.to_vec());
+        Some(previous)
     }
 
     /// Re-apply the state undone by [`Self::undo`], if any.
-    #[allow(dead_code)] // covered by history tests; the UI uses redo_layers
-    pub fn redo(
-        &mut self,
-        current: &[Annotation],
-        image: &RgbaImage,
-    ) -> Option<(Vec<Annotation>, Option<RgbaImage>)> {
-        self.redo_layers(current, &LayerStack::default(), image)
-            .map(|(a, _, i)| (a, i))
-    }
-
-    /// Redo including the layer stack snapshot.
-    pub fn redo_layers(
-        &mut self,
-        current: &[Annotation],
-        layers: &LayerStack,
-        image: &RgbaImage,
-    ) -> Option<(Vec<Annotation>, Vec<LayerState>, Option<RgbaImage>)> {
+    pub fn redo(&mut self, current: &[Annotation]) -> Option<Vec<Annotation>> {
         let next = self.future.pop()?;
-        self.past.push(HistoryEntry {
-            annotations: current.to_vec(),
-            layers: layers.snapshot(),
-            image: Some(image.clone()),
-        });
-        Some((next.annotations, next.layers, next.image))
+        self.past.push(current.to_vec());
+        Some(next)
     }
 
     /// Forget everything — used when a new selection invalidates the past.
@@ -467,35 +376,6 @@ pub fn preview(
             painter.line_segment(
                 [map(*from), map(*to)],
                 egui::Stroke::new((*width * scale).max(1.0), color32(*color)),
-            );
-        }
-        Annotation::Measure {
-            from,
-            to,
-            color,
-            width,
-        } => {
-            let a = map(*from);
-            let b = map(*to);
-            painter.line_segment(
-                [a, b],
-                egui::Stroke::new((*width * scale).max(1.0), color32(*color)),
-            );
-            for end in [a, b] {
-                painter.circle_filled(end, 3.0, color32(*color));
-            }
-            let dx = b.x - a.x;
-            let dy = b.y - a.y;
-            let len = (dx * dx + dy * dy).sqrt() / scale;
-            let angle = (dy.atan2(dx).to_degrees() + 360.0) % 360.0;
-            let mid = a + (b - a) * 0.5;
-            let label = format!("{} px  {}°", len.round(), angle.round());
-            painter.text(
-                mid + egui::vec2(8.0, -14.0),
-                egui::Align2::LEFT_TOP,
-                label,
-                egui::FontId::monospace(11.0),
-                color32(*color),
             );
         }
         Annotation::Pen {
@@ -600,11 +480,7 @@ pub fn rasterize(source: &RgbaImage, crop: ImgRect, annotations: &[Annotation]) 
         return out;
     }
 
-    // A huge capture can make tiny-skia's allocation fail. Degrade to the
-    // un-annotated crop instead of panicking (release builds abort on panic).
-    let Some(mut pixmap) = Pixmap::new(ow, oh) else {
-        return out;
-    };
+    let mut pixmap = Pixmap::new(ow, oh).expect("valid pixmap size");
     pixmap.data_mut().copy_from_slice(out.as_raw());
 
     for annotation in annotations {
@@ -625,19 +501,16 @@ pub fn rasterize(source: &RgbaImage, crop: ImgRect, annotations: &[Annotation]) 
     {
         // Rebuild the final image: start from the mosaic-processed base, then
         // replay only the vector annotations.
-        if let Some(mut final_pixmap) = Pixmap::new(ow, oh) {
-            final_pixmap.data_mut().copy_from_slice(out.as_raw());
-            for annotation in annotations {
-                if !matches!(annotation, Annotation::Mosaic { .. }) {
-                    draw_annotation(&mut final_pixmap, annotation, crop.x, crop.y);
-                }
-            }
-            if let Some(image) = RgbaImage::from_raw(ow, oh, final_pixmap.data().to_vec()) {
-                out = image;
+        let mut final_pixmap = Pixmap::new(ow, oh).expect("valid pixmap size");
+        final_pixmap.data_mut().copy_from_slice(out.as_raw());
+        for annotation in annotations {
+            if !matches!(annotation, Annotation::Mosaic { .. }) {
+                draw_annotation(&mut final_pixmap, annotation, crop.x, crop.y);
             }
         }
-        // On allocation failure `out` already carries the mosaic results —
-        // keep it rather than crashing.
+        if let Some(image) = RgbaImage::from_raw(ow, oh, final_pixmap.data().to_vec()) {
+            out = image;
+        }
     } else if let Some(image) = RgbaImage::from_raw(ow, oh, pixmap.data().to_vec()) {
         out = image;
     }
@@ -721,57 +594,6 @@ fn draw_annotation(pixmap: &mut Pixmap, annotation: &Annotation, ox: f32, oy: f3
                     None,
                 );
             }
-        }
-        Annotation::Measure {
-            from,
-            to,
-            color,
-            width,
-        } => {
-            let a = tiny_skia::Point::from_xy(from.x - ox, from.y - oy);
-            let b = tiny_skia::Point::from_xy(to.x - ox, to.y - oy);
-            let mut paint = Paint::default();
-            paint.set_color(to_skia_color(*color));
-            paint.anti_alias = true;
-            let mut pb = PathBuilder::new();
-            pb.move_to(a.x, a.y);
-            pb.line_to(b.x, b.y);
-            if let Some(path) = pb.finish() {
-                pixmap.stroke_path(
-                    &path,
-                    &paint,
-                    &Stroke {
-                        width: *width,
-                        ..Default::default()
-                    },
-                    Transform::identity(),
-                    None,
-                );
-            }
-            // Endpoint dots so the exact anchor pixels are visible.
-            for end in [a, b] {
-                if let Some(disc) = tiny_skia::Rect::from_xywh(end.x - 2.5, end.y - 2.5, 5.0, 5.0) {
-                    if let Some(path) = PathBuilder::from_oval(disc) {
-                        pixmap.fill_path(
-                            &path,
-                            &paint,
-                            FillRule::Winding,
-                            Transform::identity(),
-                            None,
-                        );
-                    }
-                }
-            }
-            // Length (image pixels) and angle from the horizontal, burned in
-            // near the midpoint so the readout survives export.
-            let dx = b.x - a.x;
-            let dy = b.y - a.y;
-            let len = (dx * dx + dy * dy).sqrt();
-            let angle = (dy.atan2(dx).to_degrees() + 360.0) % 360.0;
-            let mid = tiny_skia::Point::from_xy((a.x + b.x) * 0.5, (a.y + b.y) * 0.5);
-            let size = 13.0_f32;
-            let label = format!("{} px  {}°", len.round(), angle.round());
-            crate::text_font::font().draw(pixmap, &label, mid.x + 8.0, mid.y - size, size, *color);
         }
         Annotation::Arrow {
             from,
@@ -981,25 +803,22 @@ mod tests {
     #[test]
     fn undo_redo_round_trip() {
         let mut history = History::default();
-        let img = RgbaImage::from_pixel(1, 1, Rgba([0, 0, 0, 255]));
         let first = vec![rect_at(0.0)];
         let second = vec![rect_at(0.0), rect_at(20.0)];
 
         // Nothing recorded yet: both directions are no-ops.
         assert!(!history.can_undo());
-        assert!(history.undo(&second, &img).is_none());
-        assert!(history.redo(&first, &img).is_none());
+        assert!(history.undo(&second).is_none());
+        assert!(history.redo(&first).is_none());
 
-        history.record(&first, None);
+        history.record(&first);
         assert!(history.can_undo());
-        let back = history
-            .undo(&second, &img)
-            .expect("undo returns the snapshot");
-        assert_eq!(back.0.len(), 1);
+        let back = history.undo(&second).expect("undo returns the snapshot");
+        assert_eq!(back.len(), 1);
 
         assert!(history.can_redo());
-        let forward = history.redo(&back.0, &img).expect("redo re-applies");
-        assert_eq!(forward.0.len(), 2);
+        let forward = history.redo(&back).expect("redo re-applies");
+        assert_eq!(forward.len(), 2);
 
         // Undoing consumed the redo branch.
         assert!(!history.can_redo());
@@ -1008,15 +827,14 @@ mod tests {
     #[test]
     fn recording_clears_the_redo_branch() {
         let mut history = History::default();
-        let img = RgbaImage::from_pixel(1, 1, Rgba([0, 0, 0, 255]));
         let a = vec![rect_at(0.0)];
         let b = vec![rect_at(0.0), rect_at(20.0)];
-        history.record(&a, None);
-        let back = history.undo(&b, &img).unwrap();
+        history.record(&a);
+        let back = history.undo(&b).unwrap();
         assert!(history.can_redo());
 
         // A new action after an undo starts a fresh future.
-        history.record(&back.0, None);
+        history.record(&back);
         assert!(!history.can_redo());
     }
 
@@ -1025,7 +843,7 @@ mod tests {
         let mut history = History::default();
         let list = vec![rect_at(0.0)];
         for _ in 0..(History::LIMIT + 8) {
-            history.record(&list, None);
+            history.record(&list);
         }
         assert!(history.past.len() <= History::LIMIT);
 
@@ -1064,27 +882,6 @@ mod tests {
         assert!(marker_radius(9) < marker_radius(10));
         assert!(marker_radius(10) < marker_radius(100));
         assert!(marker_radius(0) > 0.0);
-    }
-
-    #[test]
-    fn rasterizes_measure_line() {
-        // A horizontal 100 px line must alter pixels along its length and
-        // burn the length/angle readout near the midpoint.
-        let source = RgbaImage::from_pixel(160, 80, Rgba([250, 250, 250, 255]));
-        let annotation = Annotation::Measure {
-            from: egui::pos2(20.0, 40.0),
-            to: egui::pos2(120.0, 40.0),
-            color: [255, 0, 0, 255],
-            width: 2.0,
-        };
-        let out = rasterize(
-            &source,
-            ImgRect::from_min_size(0.0, 0.0, 160.0, 80.0),
-            &[annotation],
-        );
-        assert!(out.get_pixel(70, 40).0[0] > 200 && out.get_pixel(70, 40).0[1] < 100);
-        // The label uses the same colour; some pixel above the line changed.
-        assert!(out.pixels().any(|p| p.0[0] > 200 && p.0[1] < 100));
     }
 
     #[test]
@@ -1149,299 +946,5 @@ fn apply_mosaic(out: &mut RgbaImage, rect: &ImgRect, cell: u32, ox: f32, oy: f32
             x += cell;
         }
         y += cell;
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Annotation layer management
-// ---------------------------------------------------------------------------
-
-/// Per-mark layer state. Kept separate from [`Annotation`] so every existing
-/// constructor stays unchanged and old snapshot histories keep working.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct LayerState {
-    pub visible: bool,
-    pub locked: bool,
-}
-
-impl Default for LayerState {
-    fn default() -> Self {
-        Self {
-            visible: true,
-            locked: false,
-        }
-    }
-}
-
-/// The ordered layer stack. Index `i` stores the state of `annotations[i]`, so
-/// the topmost drawn mark is the last entry — the familiar "last added is on
-/// top" model used by every drawing app.
-#[derive(Debug, Clone, Default)]
-pub struct LayerStack {
-    states: Vec<LayerState>,
-}
-
-impl LayerStack {
-    pub fn len(&self) -> usize {
-        self.states.len()
-    }
-    #[allow(dead_code)] // used by the layer tests
-    pub fn is_empty(&self) -> bool {
-        self.states.is_empty()
-    }
-
-    /// Ensure the stack covers `len` marks. New marks start visible & unlocked.
-    pub fn sync(&mut self, len: usize) {
-        if self.states.len() < len {
-            self.states.resize(len, LayerState::default());
-        } else if self.states.len() > len {
-            self.states.truncate(len);
-        }
-    }
-
-    pub fn state(&self, index: usize) -> LayerState {
-        self.states.get(index).copied().unwrap_or_default()
-    }
-
-    pub fn set(&mut self, index: usize, state: LayerState) -> bool {
-        if index >= self.states.len() {
-            return false;
-        }
-        self.states[index] = state;
-        true
-    }
-
-    #[allow(dead_code)] // convenience API; the panel uses set_visible directly
-    pub fn toggle_visible(&mut self, index: usize) -> bool {
-        let mut s = self.state(index);
-        s.visible = !s.visible;
-        self.set(index, s)
-    }
-
-    #[allow(dead_code)] // convenience API; the panel uses set_locked directly
-    pub fn toggle_locked(&mut self, index: usize) -> bool {
-        let mut s = self.state(index);
-        s.locked = !s.locked;
-        self.set(index, s)
-    }
-
-    pub fn set_visible(&mut self, index: usize, visible: bool) -> bool {
-        let mut s = self.state(index);
-        s.visible = visible;
-        self.set(index, s)
-    }
-
-    pub fn set_locked(&mut self, index: usize, locked: bool) -> bool {
-        let mut s = self.state(index);
-        s.locked = locked;
-        self.set(index, s)
-    }
-
-    /// Move a layer in *display* order (newest first): `up` brings it on top.
-    pub fn move_display(&mut self, index: usize, up: bool) -> bool {
-        // Display index d maps to storage i = len-1-d. Moving up in display
-        // means moving towards the end of the storage vector.
-        self.move_by(index, up)
-    }
-
-    /// Remove one layer and shift the states above it down.
-    pub fn remove(&mut self, index: usize) -> bool {
-        if index >= self.states.len() {
-            return false;
-        }
-        self.states.remove(index);
-        true
-    }
-
-    pub fn clear(&mut self) {
-        self.states.clear();
-    }
-
-    /// Move a layer one step towards the front (`up`) or back (`down`).
-    /// Returns whether anything moved.
-    pub fn move_by(&mut self, index: usize, up: bool) -> bool {
-        let len = self.states.len();
-        if len < 2 {
-            return false;
-        }
-        let j = if up {
-            if index + 1 >= len {
-                return false;
-            }
-            index + 1
-        } else {
-            if index == 0 {
-                return false;
-            }
-            index - 1
-        };
-        self.states.swap(index, j);
-        true
-    }
-
-    /// Indices of marks that should be drawn: in order, skipping hidden ones.
-    /// Marks beyond the stack (not synced yet) are treated as visible, so a
-    /// missed `sync()` can never silently drop an annotation from the output.
-    pub fn visible_indices(&self, total: usize) -> Vec<usize> {
-        (0..total)
-            .filter(|&i| i >= self.states.len() || self.states[i].visible)
-            .collect()
-    }
-
-    pub fn locked(&self, index: usize) -> bool {
-        self.state(index).locked
-    }
-
-    /// Copy the layer states for history snapshots.
-    pub fn snapshot(&self) -> Vec<LayerState> {
-        self.states.clone()
-    }
-
-    /// Replace the whole stack from a history snapshot.
-    pub fn restore(&mut self, states: Vec<LayerState>) {
-        self.states = states;
-    }
-
-    /// Whether a mark is visible; out-of-range marks (not synced yet) show.
-    pub fn visible(&self, index: usize) -> bool {
-        index >= self.len() || self.state(index).visible
-    }
-}
-
-/// Filter a rasterisation to visible layers. Hidden marks never reach the
-/// output image, so copy/save always matches what the user sees on screen.
-pub fn rasterize_layers(
-    source: &RgbaImage,
-    crop: ImgRect,
-    annotations: &[Annotation],
-    layers: &LayerStack,
-) -> RgbaImage {
-    let visible: Vec<Annotation> = layers
-        .visible_indices(annotations.len())
-        .into_iter()
-        .map(|i| annotations[i].clone())
-        .collect();
-    rasterize(source, crop, &visible)
-}
-
-#[cfg(test)]
-mod layer_tests {
-    use super::*;
-
-    #[test]
-    fn new_marks_are_visible_and_unlocked() {
-        let mut l = LayerStack::default();
-        l.sync(3);
-        assert_eq!(l.len(), 3);
-        assert_eq!(l.state(0), LayerState::default());
-        assert!(l.visible(0));
-        assert!(!l.locked(1));
-    }
-
-    #[test]
-    fn toggles_and_reindex_after_remove() {
-        let mut l = LayerStack::default();
-        l.sync(3);
-        assert!(l.toggle_visible(1));
-        assert!(!l.state(1).visible);
-        assert!(l.toggle_locked(1));
-        assert!(l.locked(1));
-        assert_eq!(l.visible_indices(3), vec![0, 2]);
-        assert!(l.remove(0));
-        assert_eq!(l.len(), 2);
-        // The former layer 1 (hidden) is now index 0.
-        assert!(!l.state(0).visible);
-    }
-
-    #[test]
-    fn reorder_and_bounds() {
-        let mut l = LayerStack::default();
-        l.sync(2);
-        assert!(l.toggle_locked(0));
-        assert!(l.move_by(0, true));
-        assert!(l.locked(1));
-        assert!(!l.move_by(1, true));
-        assert!(!l.toggle_visible(9));
-        l.clear();
-        assert!(l.is_empty());
-    }
-
-    #[test]
-    fn layer_state_survives_undo_and_redo() {
-        let source = RgbaImage::new(4, 4);
-        let marks = vec![Annotation::Rect {
-            rect: ImgRect::from_min_size(0.0, 0.0, 2.0, 2.0),
-            color: [255, 0, 0, 255],
-            width: 1.0,
-        }];
-        let mut layers = LayerStack::default();
-        layers.sync(1);
-        let mut history = History::default();
-        let before: Vec<Annotation> = vec![];
-        history.record_layers(&before, &layers, None);
-        // Mutate: add a mark and hide its layer.
-        let mut current = marks.clone();
-        layers.set_visible(0, false);
-        history.record_layers(&current, &LayerStack::default(), None);
-        // Undo the hide using the layers snapshot taken before it.
-        let mut h2 = History::default();
-        h2.record_layers(&current, &layers, None);
-        current.pop();
-        layers.set_visible(0, true);
-        let (restored_a, restored_l, _) = h2
-            .undo_layers(&current, &layers, &source)
-            .expect("undo entry exists");
-        assert_eq!(restored_a.len(), 1);
-        assert!(!restored_l[0].visible);
-        // Redo returns to the cleared state.
-        let (redone_a, _, _) = h2
-            .redo_layers(&restored_a, &LayerStack::default(), &source)
-            .expect("redo entry exists");
-        assert!(redone_a.is_empty());
-    }
-
-    #[test]
-    fn unsynced_marks_are_never_dropped() {
-        let l = LayerStack::default(); // no state recorded
-        assert_eq!(l.visible_indices(3), vec![0, 1, 2]);
-    }
-
-    #[test]
-    fn display_reorder_swaps_adjacent_slots() {
-        let mut l = LayerStack::default();
-        l.sync(3);
-        assert!(l.toggle_locked(2));
-        // Slot 2 is display #0 (newest). Moving it down swaps with slot 1.
-        assert!(l.move_display(2, false));
-        assert!(l.locked(1));
-    }
-
-    #[test]
-    fn hidden_marks_are_excluded_from_rasterisation() {
-        let source = RgbaImage::new(8, 8);
-        let marks = vec![
-            Annotation::Rect {
-                rect: ImgRect::from_min_size(0.0, 0.0, 8.0, 8.0),
-                color: [255, 0, 0, 255],
-                width: 1.0,
-            },
-            Annotation::Ellipse {
-                rect: ImgRect::from_min_size(0.0, 0.0, 8.0, 8.0),
-                color: [0, 255, 0, 255],
-                width: 1.0,
-            },
-        ];
-        let mut layers = LayerStack::default();
-        layers.sync(2);
-        assert!(layers.toggle_visible(0));
-        let out = rasterize_layers(
-            &source,
-            ImgRect::from_min_size(0.0, 0.0, 8.0, 8.0),
-            &marks,
-            &layers,
-        );
-        let full = rasterize(&source, ImgRect::from_min_size(0.0, 0.0, 8.0, 8.0), &marks);
-        // Hidden rect means only the green ellipse is drawn -> pixels differ.
-        assert!(out.as_raw() != full.as_raw());
     }
 }

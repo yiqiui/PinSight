@@ -23,19 +23,16 @@ pub struct GifFrame {
 
 /// Decode every frame of a GIF into RGBA buffers.
 pub fn load_gif(path: &Path) -> Result<Vec<GifFrame>> {
-    let file = std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
+    let file = std::fs::File::open(path)
+        .with_context(|| format!("opening {}", path.display()))?;
     let decoder = image::codecs::gif::GifDecoder::new(std::io::BufReader::new(file))
         .context("creating GIF decoder")?;
-    // Stream the frames lazily so a hostile or simply enormous GIF (tens of
-    // thousands of full-HD frames) is rejected *before* it is fully decoded and
-    // exhausts memory. 4000 frames at any plausible size is far beyond
-    // interactive use.
-    let mut out = Vec::new();
-    for frame in decoder.into_frames() {
-        if out.len() >= 4000 {
-            anyhow::bail!("GIF has more than 4000 frames; the editor accepts at most 4000");
-        }
-        let frame = frame.context("decoding GIF frames")?;
+    let frames = decoder
+        .into_frames()
+        .collect_frames()
+        .context("decoding GIF frames")?;
+    let mut out = Vec::with_capacity(frames.len());
+    for frame in frames {
         let delay_ms = frame.delay().numer_denom_ms().0;
         // Clamp to the GIF-legal range so a broken source cannot produce 0.
         let delay_cs = ((delay_ms + 5) / 10).clamp(1, 600) as u16;
@@ -57,21 +54,6 @@ pub fn save_gif(frames: &[GifFrame], path: &Path, speed: i32) -> Result<()> {
     let h = frames[0].image.height();
     if w > u16::MAX as u32 || h > u16::MAX as u32 {
         anyhow::bail!("frame size {w}x{h} exceeds the GIF limit of 65535");
-    }
-    // Every frame must share the first frame's dimensions. A GIF's logical
-    // screen is a single canvas, and `gif::Frame::from_rgba_speed` reads exactly
-    // `w*h*4` bytes from each buffer; a source with variable frame sizes (a
-    // legal GIF — frames may be sub-rectangle updates or different resolutions)
-    // would otherwise make the encoder read past the buffer and panic.
-    for (i, f) in frames.iter().enumerate() {
-        if f.image.width() != w || f.image.height() != h {
-            anyhow::bail!(
-                "frame {i} is {}x{} but the GIF canvas is {w}x{h}; \
-                 variable-size frames are not supported",
-                f.image.width(),
-                f.image.height()
-            );
-        }
     }
     let file =
         std::fs::File::create(path).with_context(|| format!("creating {}", path.display()))?;
@@ -116,7 +98,15 @@ pub fn trim(
 }
 
 /// Crop every frame to the given rectangle (clamped to the frame bounds).
-pub fn crop(input: &Path, output: &Path, x: u32, y: u32, w: u32, h: u32, speed: i32) -> Result<()> {
+pub fn crop(
+    input: &Path,
+    output: &Path,
+    x: u32,
+    y: u32,
+    w: u32,
+    h: u32,
+    speed: i32,
+) -> Result<()> {
     let frames = load_gif(input)?;
     if frames.is_empty() {
         anyhow::bail!("the GIF has no frames");
@@ -156,7 +146,12 @@ pub struct TextOptions {
 }
 
 /// Burn text onto every frame (CJK-friendly, via the shared rasteriser).
-pub fn add_text(input: &Path, output: &Path, opts: &TextOptions, speed: i32) -> Result<()> {
+pub fn add_text(
+    input: &Path,
+    output: &Path,
+    opts: &TextOptions,
+    speed: i32,
+) -> Result<()> {
     let frames = load_gif(input)?;
     if frames.is_empty() {
         anyhow::bail!("the GIF has no frames");
@@ -173,10 +168,7 @@ pub fn add_text(input: &Path, output: &Path, opts: &TextOptions, speed: i32) -> 
         TextPos::TopLeft => (margin, margin),
         TextPos::TopRight => (fw.saturating_sub(ow + margin), margin),
         TextPos::BottomLeft => (margin, fh.saturating_sub(oh + margin)),
-        TextPos::BottomRight => (
-            fw.saturating_sub(ow + margin),
-            fh.saturating_sub(oh + margin),
-        ),
+        TextPos::BottomRight => (fw.saturating_sub(ow + margin), fh.saturating_sub(oh + margin)),
         TextPos::Center => ((fw.saturating_sub(ow)) / 2, (fh.saturating_sub(oh)) / 2),
     };
     let mut out = Vec::with_capacity(frames.len());
@@ -212,8 +204,6 @@ pub fn to_mp4(input: &Path, output: &Path) -> Result<()> {
     if status.success() {
         Ok(())
     } else {
-        // Don't leave a half-written MP4 behind on a failed conversion.
-        let _ = std::fs::remove_file(output);
         anyhow::bail!("ffmpeg exited with {status}")
     }
 }
@@ -227,7 +217,11 @@ mod tests {
         let mut out = Vec::new();
         for i in 0..frames {
             out.push(GifFrame {
-                image: image::RgbaImage::from_pixel(24, 24, Rgba([(i * 40) as u8, 0, 0, 255])),
+                image: image::RgbaImage::from_pixel(
+                    24,
+                    24,
+                    Rgba([(i * 40) as u8, 0, 0, 255]),
+                ),
                 delay_cs: 10,
             });
         }
@@ -245,10 +239,7 @@ mod tests {
         make_gif(&src, 3);
         let frames = load_gif(&src).unwrap();
         assert_eq!(frames.len(), 3);
-        assert_eq!(
-            (frames[0].image.width(), frames[0].image.height()),
-            (24, 24)
-        );
+        assert_eq!((frames[0].image.width(), frames[0].image.height()), (24, 24));
         assert_eq!(frames[0].delay_cs, 10);
         let _ = std::fs::remove_file(&src);
     }
@@ -276,10 +267,7 @@ mod tests {
         crop(&src, &out, 4, 4, 12, 12, 10).unwrap();
         let frames = load_gif(&out).unwrap();
         assert_eq!(frames.len(), 2);
-        assert_eq!(
-            (frames[0].image.width(), frames[0].image.height()),
-            (12, 12)
-        );
+        assert_eq!((frames[0].image.width(), frames[0].image.height()), (12, 12));
         let _ = std::fs::remove_file(&src);
         let _ = std::fs::remove_file(&out);
     }
@@ -305,39 +293,8 @@ mod tests {
         .unwrap();
         let frames = load_gif(&out).unwrap();
         assert_eq!(frames.len(), 2);
-        assert_eq!(
-            (frames[0].image.width(), frames[0].image.height()),
-            (24, 24)
-        );
+        assert_eq!((frames[0].image.width(), frames[0].image.height()), (24, 24));
         let _ = std::fs::remove_file(&src);
-        let _ = std::fs::remove_file(&out);
-    }
-
-    #[test]
-    fn save_gif_rejects_variable_frame_sizes() {
-        // A legal GIF may carry frames of differing size (sub-rectangle
-        // updates, different resolutions). The editor writes a single canvas,
-        // so it must reject such sources with an error rather than letting the
-        // encoder read past a frame buffer and panic.
-        let out = tmp("var-size.gif");
-        let _ = std::fs::remove_file(&out);
-        let frames = vec![
-            GifFrame {
-                image: image::RgbaImage::from_pixel(24, 24, Rgba([1, 2, 3, 255])),
-                delay_cs: 10,
-            },
-            GifFrame {
-                image: image::RgbaImage::from_pixel(12, 12, Rgba([4, 5, 6, 255])),
-                delay_cs: 10,
-            },
-        ];
-        let err = save_gif(&frames, &out, 10).unwrap_err();
-        assert!(
-            err.to_string().contains("variable-size"),
-            "unexpected error: {err}"
-        );
-        // No partial file left behind on the rejected save.
-        assert!(!out.exists());
         let _ = std::fs::remove_file(&out);
     }
 }

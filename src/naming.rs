@@ -22,19 +22,14 @@ use chrono::{Datelike, Local, Timelike};
 /// dialog documents. Descriptions live in the translation table so the panel
 /// never shows English in a Chinese UI.
 pub const DATE_CODES: &[&str] = &[
-    "yyyy", "yy", "MMMM", "MMM", "MM", "M", "dddd", "ddd", "dd", "d", "HH", "H", "hh", "h", "mm",
-    "m", "ss", "s", "SSS", "A",
+    "yyyy", "yy", "MMMM", "MMM", "MM", "M", "dddd", "ddd", "dd", "d", "HH", "H", "hh", "h",
+    "mm", "m", "ss", "s", "SSS", "A",
 ];
 
 /// `%name%` variables that are not in the environment but are still worth
 /// naming, plus the environment lookup itself.
 pub const VAR_NAMES: &[&str] = &[
-    "os",
-    "computername",
-    "username",
-    "userprofile",
-    "title",
-    "title:50",
+    "os", "computername", "username", "userprofile", "title", "title:50",
 ];
 
 /// The default template: `PinSight_2026-10-24_10-30-00`.
@@ -242,20 +237,7 @@ pub fn sanitize(stem: &str) -> String {
         .collect();
     let trimmed = cleaned.trim().trim_end_matches(['.', ' ']).to_string();
     if trimmed.is_empty() {
-        return "PinSight".to_string();
-    }
-    // Windows treats these device names as files in every directory, so a
-    // capture titled "CON" or "com1.txt" cannot be saved. Prefix with `_`
-    // (still readable, no collision) on every platform for a stable name.
-    let stem = trimmed.split('.').next().unwrap_or(&trimmed);
-    let base_lower = stem.to_ascii_lowercase();
-    let is_reserved = matches!(base_lower.as_str(), "con" | "prn" | "aux" | "nul")
-        || (base_lower.len() == 4
-            && matches!(&base_lower[..3], "com" | "lpt")
-            && base_lower.as_bytes()[3].is_ascii_digit()
-            && base_lower.as_bytes()[3] != b'0');
-    if is_reserved {
-        format!("_{trimmed}")
+        "PinSight".to_string()
     } else {
         trimmed
     }
@@ -264,21 +246,6 @@ pub fn sanitize(stem: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn windows_reserved_names_are_prefixed() {
-        for name in ["CON", "con.txt", "PRN", "NUL", "aux", "COM1", "lpt9.log"] {
-            assert!(
-                sanitize(name).starts_with('_'),
-                "{name} -> {}",
-                sanitize(name)
-            );
-        }
-        // COM0 and COM10 are legal; ordinary names are untouched.
-        assert_eq!(sanitize("COM0"), "COM0");
-        assert_eq!(sanitize("COM10"), "COM10");
-        assert_eq!(sanitize("normal"), "normal");
-    }
 
     #[test]
     fn plain_text_is_copied() {

@@ -1,15 +1,8 @@
 name: Release
 
-# Every push to main builds all six platform packages. The version in
-# Cargo.toml is the single source of truth:
-#   - version UNCHANGED  -> replace the assets on that version's existing
-#                           Release in place (no new Release entry, no new tag)
-#   - version BUMPED     -> create one new Release for the new version
-# There is deliberately no `push: tags` trigger and no rolling "nightly"
-# Release: those produced a cluttered list of near-duplicate entries.
 on:
   push:
-    branches: [main]
+    tags: ["v*"]
   workflow_dispatch:
     inputs:
       upx:
@@ -20,76 +13,9 @@ on:
 env:
   CARGO_TERM_COLOR: always
 
-# Never cancel a publish midway: a half-replaced asset set is worse than a
-# queued run. Rapid pushes simply wait their turn.
-concurrency:
-  group: pinsight-release
-  cancel-in-progress: false
-
 jobs:
-  # Resolve the version ONCE so every matrix job and the publish job agree.
-  meta:
-    name: Resolve version
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    outputs:
-      version: ${{ steps.meta.outputs.version }}
-      tag: ${{ steps.meta.outputs.tag }}
-      release_exists: ${{ steps.meta.outputs.release_exists }}
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Read version from Cargo.toml and check the release
-        id: meta
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          # Only [package].version; Cargo.toml also contains dependency
-          # versions, so stop at the next table.
-          version=$(awk '/^\[package\]/{p=1;next} /^\[/{p=0} p && /^version = /{gsub(/"/,"",$3); print $3; exit}' Cargo.toml)
-          if [ -z "$version" ]; then
-            echo "::error::could not read [package].version from Cargo.toml"
-            exit 1
-          fi
-          tag="v$version"
-          if gh release view "$tag" >/dev/null 2>&1; then
-            exists=true
-          else
-            exists=false
-          fi
-          # Guard against a half-bumped version: Cargo.toml drives everything,
-          # but the README badges and the Inno Setup default still carry a
-          # literal version for humans / local builds. Fail loudly instead of
-          # silently shipping mismatched packages.
-          readme=$(grep -o 'release-v[0-9][^)-]*' README.md | head -n1 | sed 's/^release-//')
-          iss=$(sed -n 's/.*#define AppVersion "\([^"]*\)".*/\1/p' packaging/windows/pinsight.iss | head -n1)
-          if [ "$readme" != "$tag" ]; then
-            echo "::error::README.md badge says $readme but Cargo.toml says $tag"
-            exit 1
-          fi
-          if [ "$iss" != "$version" ]; then
-            echo "::error::pinsight.iss says $iss but Cargo.toml says $version"
-            exit 1
-          fi
-          # Every published version must have a real CHANGELOG section. A
-          # version bump with no release notes is rejected before we spend
-          # time building six platforms.
-          if ! grep -q "^## \\[$version\\]" CHANGELOG.md; then
-            echo "::error::CHANGELOG.md has no '## [$version]' section; add release notes before publishing"
-            exit 1
-          fi
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          echo "release_exists=$exists" >> "$GITHUB_OUTPUT"
-          echo "Version $version -> release $tag (exists=$exists)"
-
   build:
     name: ${{ matrix.os }} / ${{ matrix.target }}
-    needs: meta
     strategy:
       fail-fast: false
       matrix:
@@ -97,44 +23,22 @@ jobs:
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             artifact: pinsight.exe
-            platform: windows-x64
           - os: macos-latest
             target: x86_64-apple-darwin
             artifact: pinsight
-            platform: x86_64-apple-darwin
-          # 24.04 ships a pipewire new enough for the `libspa` crates that
-          # `xcap` pulls in (22.04's 0.3.48 lacks spa_meta_first and friends).
-          - os: ubuntu-24.04
+          - os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             artifact: pinsight
-            platform: linux-x86_64
-          # Linux ARM64 builds *natively* on GitHub's `ubuntu-24.04-arm`
-          # runner (arm64 hardware), so the regular apt dev libraries install
-          # as arm64 and no cross sysroot / pkg-config gymnastics are needed.
-          - os: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-gnu
-            artifact: pinsight
-            platform: linux-arm64
-          # ARM builds:
-          # - Windows on ARM builds natively on the Windows runner.
-          # - macOS on Apple Silicon (macos-latest is arm64) builds
-          #   aarch64-apple-darwin natively — no cross toolchain needed.
-          # - Linux ARM64 builds natively on GitHub's `ubuntu-24.04-arm`
-          #   runner (see entry above).
+          # ARM builds: Windows on ARM and 64-bit ARM Linux (Raspberry Pi 4+,
+          # Apple Silicon VMs, ARM servers). Both run the same GUI and the
+          # `pinsight shot` CLI.
           - os: windows-latest
             target: aarch64-pc-windows-msvc
             artifact: pinsight.exe
-            platform: windows-arm64
-          - os: macos-latest
-            target: aarch64-apple-darwin
+          - os: ubuntu-22.04
+            target: aarch64-unknown-linux-gnu
             artifact: pinsight
-            platform: aarch64-apple-darwin
     runs-on: ${{ matrix.os }}
-    env:
-      # On the native arm64 runner the system gcc is just `cc`/`gcc` (no
-      # aarch64-unknown-linux-gnu- prefix), so point the aarch64 target's
-      # linker at it. Harmless for the other (x86_64 / macOS / Windows) targets.
-      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: cc
     steps:
       - uses: actions/checkout@v4
 
@@ -148,44 +52,21 @@ jobs:
         with:
           key: ${{ matrix.target }}
 
-      # Linux needs the system libraries that `eframe`/`xcap`/`arboard`/`leptess`
-      # load. `libpipewire-0.3-dev` is required by `libspa-sys` (pulled in by
-      # `xcap`); `libtesseract-dev` is what the Linux OCR backend links.
-      # The Ubuntu apt mirror (`azure.archive.ubuntu.com`) occasionally fails
-      # to resolve on a fresh runner ("Temporary failure resolving"), which
-      # would otherwise abort the whole Linux build. Retry a few times so a
-      # transient DNS/network blip self-heals instead of blocking the release.
+      # Linux needs the system libraries that `eframe`/`xcap`/`arboard` load.
       - name: Install system dependencies
         if: runner.os == 'Linux'
         run: |
-          set -euo pipefail
-          ok=0
-          for attempt in 1 2 3 4 5; do
-            if sudo apt-get update && sudo apt-get install -y \
-              gcc \
-              libgtk-3-dev \
-              libxcb-render0-dev \
-              libxcb-shape0-dev \
-              libxcb-xfixes0-dev \
-              libxkbcommon-dev \
-              libssl-dev \
-              libwayland-dev \
-              libxcursor-dev \
-              libxdo-dev \
-              libpipewire-0.3-dev \
-              libtesseract-dev \
-              libgbm-dev \
-              libayatana-appindicator3-dev ; then
-              ok=1
-              break
-            fi
-            echo "apt-get install attempt $attempt failed (transient mirror?); retrying in $((attempt * 15))s"
-            sleep $((attempt * 15))
-          done
-          if [ "$ok" -ne 1 ]; then
-            echo "::error::apt-get install failed after 5 attempts"
-            exit 1
-          fi
+          sudo apt-get update
+          sudo apt-get install -y \
+            libgtk-3-dev \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libxkbcommon-dev \
+            libssl-dev \
+            libwayland-dev \
+            libxcursor-dev \
+            libxdo-dev
 
       - name: Build
         run: cargo build --release --target ${{ matrix.target }}
@@ -204,205 +85,31 @@ jobs:
 
       - name: Package
         shell: bash
-        env:
-          VERSION: ${{ needs.meta.outputs.version }}
         run: |
           set -euo pipefail
-          version="$VERSION"
-          stage="dist/pinsight-${{ matrix.platform }}"
+          version="${GITHUB_REF_NAME#v}"
+          stage="dist/pinsight-${{ matrix.target }}"
           mkdir -p "$stage"
           cp "target/${{ matrix.target }}/release/${{ matrix.artifact }}" "$stage/"
           cp README.md LICENSE config.example.json "$stage/"
-          # Ship only the current icon + UI fonts. The asset folder also holds
-          # icon_artwork_src.png / make_pinsight_icon.py (design source and
-          # generator): copying the whole folder put an old artwork image in
-          # every release zip, which users saw as "the icon is not the new one".
-          mkdir -p "$stage/assets"
-          cp assets/icon.png assets/icon.ico assets/tray.ico "$stage/assets/"
-          cp assets/*.ttf "$stage/assets/"
+          cp -r assets "$stage/"
           echo "$version" > "$stage/VERSION"
-          printf '%s\n' "${GITHUB_SHA}" > "$stage/COMMIT"
           if [ "${{ runner.os }}" = "Windows" ]; then
-            (cd dist && powershell -NoProfile -Command "Compress-Archive -Path 'pinsight-${{ matrix.platform }}' -DestinationPath 'PinSight-$version-${{ matrix.platform }}.zip' -Force")
+            (cd dist && powershell -NoProfile -Command "Compress-Archive -Path 'pinsight-${{ matrix.target }}' -DestinationPath 'PinSight-$version-windows-x64.zip' -Force")
           else
-            (cd dist && tar -czf "PinSight-$version-${{ matrix.platform }}.tar.gz" "pinsight-${{ matrix.platform }}")
+            (cd dist && tar -czf "PinSight-$version-${{ matrix.target }}.tar.gz" "pinsight-${{ matrix.target }}")
           fi
 
-      # The portable zip is fine for a USB stick, but a real installer is what
-      # lets the user choose the install directory (DisableDirPage=no in the
-      # .iss). Only the x64 Windows job builds it (the script is x64-only).
-      - name: Build Windows installer
-        if: ${{ matrix.platform == 'windows-x64' }}
-        shell: pwsh
-        env:
-          VERSION: ${{ needs.meta.outputs.version }}
-        run: |
-          choco install innosetup -y --no-progress
-          $version = "$env:VERSION"
-          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
-          if (-not (Test-Path $iscc)) { throw "ISCC.exe not found after installing Inno Setup" }
-
-          # The Simplified Chinese translation now ships *in the repo*
-          # (packaging/windows/Languages/ChineseSimplified.isl), so the installer
-          # is built bilingual and auto-selects the system language. Only fall
-          # back to an English-only installer via /DNoChinese if the file is
-          # somehow missing from the checkout.
-          $langFile = "$PWD\packaging\windows\Languages\ChineseSimplified.isl"
-          # NB: never assign to $args in PowerShell — it is an automatic
-          # variable holding the script's unbound arguments.
-          $isccArgs = @("/DAppVersion=$version", "/DPinsightExe=$PWD\target\${{ matrix.target }}\release\pinsight.exe")
-          if (-not (Test-Path $langFile)) {
-            Write-Host "ChineseSimplified.isl not found; building an English-only installer"
-            $isccArgs += "/DNoChinese"
-          }
-          $isccArgs += "packaging\windows\pinsight.iss"
-          & $iscc @isccArgs
-          if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed" }
-
-      # Linux native packages: .deb (apt install) and AppImage (no install).
-      # Built on both x86_64 and arm64 so all four Linux targets are covered.
-      - name: Build Linux packages
-        if: ${{ startsWith(matrix.platform, 'linux-') }}
-        shell: bash
-        env:
-          VERSION: ${{ needs.meta.outputs.version }}
-        run: |
-          set -euo pipefail
-          version="$VERSION"
-          stage="dist/pinsight-${{ matrix.platform }}"
-          case "${{ matrix.platform }}" in
-            linux-x86_64) debarch=amd64 ;;
-            linux-arm64)  debarch=arm64 ;;
-            *) echo "unexpected Linux platform"; exit 1 ;;
-          esac
-          bash packaging/linux/make_deb.sh "$stage" "$version" "$debarch" \
-            "dist/PinSight-${version}-${{ matrix.platform }}.deb"
-          # appimagetool ships both x86_64 and aarch64 builds; download the one
-          # matching the runner so `--appimage-extract` runs natively. Using the
-          # x86_64 binary on arm64 aborts with "Exec format error" (exit 126),
-          # before make_appimage.sh is even reached.
-          if [ "$debarch" = "arm64" ]; then
-            appimage_arch="aarch64"
-          else
-            appimage_arch="x86_64"
-          fi
-          curl -fsSL -o /tmp/appimagetool.AppImage \
-            "https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-${appimage_arch}.AppImage"
-          chmod +x /tmp/appimagetool.AppImage
-          # appimagetool needs FUSE; extract once and run the plain binary.
-          (cd /tmp && ./appimagetool.AppImage --appimage-extract >/dev/null)
-          tool="/tmp/squashfs-root/AppRun"
-          APPIMAGE_TOOL_RUNNER="" bash packaging/linux/make_appimage.sh \
-            "$stage" "$version" "$debarch" \
-            "dist/PinSight-${version}-${{ matrix.platform }}.AppImage" "$tool"
-
-      # Windows produces a zip (+ installer), macOS/Linux a tar.gz — accept any
-      # so `if-no-files-found: error` only trips when a build produced nothing.
       - name: Upload artefact
         uses: actions/upload-artifact@v4
         with:
           name: pinsight-${{ matrix.target }}
-          path: |
-            dist/*.zip
-            dist/*.tar.gz
-            dist/*-setup.exe
-            dist/*.deb
-            dist/*.AppImage
+          path: dist/*.zip
           if-no-files-found: error
           overwrite: true
-
-  # Replace the current version's assets in place, or open a new Release only
-  # when Cargo.toml declares a version we have never published before.
-  publish:
-    name: Publish current version
-    needs: [meta, build]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v4
+      - uses: actions/upload-artifact@v4
         with:
-          fetch-depth: 0
-
-      - name: Collect artefacts
-        uses: actions/download-artifact@v4
-        with:
-          path: dist
-          merge-multiple: true
-
-      # Emit a SHA-256 manifest next to the binaries. The in-app updater verifies
-      # each downloaded asset against this file before installing, so a corrupted
-      # or tampered package is refused instead of silently swapped in.
-      - name: Generate checksums
-        shell: bash
-        env:
-          VERSION: ${{ needs.meta.outputs.version }}
-        run: |
-          set -euo pipefail
-          cd dist
-          shopt -s nullglob
-          files=(*.zip *.tar.gz *-setup.exe)
-          if [ ${#files[@]} -eq 0 ]; then
-            echo "::error::no artefacts were produced; refusing to checksum"
-            exit 1
-          fi
-          sha256sum "${files[@]}" > "PinSight-${VERSION}-sha256.txt"
-          echo "Generated PinSight-${VERSION}-sha256.txt"
-
-      - name: Replace assets or create the release
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          VERSION: ${{ needs.meta.outputs.version }}
-          TAG: ${{ needs.meta.outputs.tag }}
-          RELEASE_EXISTS: ${{ needs.meta.outputs.release_exists }}
-        run: |
-          set -euo pipefail
-          shopt -s nullglob
-          files=(dist/*.zip dist/*.tar.gz dist/*-setup.exe dist/PinSight-*-sha256.txt)
-          if [ ${#files[@]} -eq 0 ]; then
-            echo "::error::no artefacts were produced; refusing to publish"
-            exit 1
-          fi
-
-          # Build the release notes from this version's CHANGELOG section:
-          # a compact "Added / Changed / Fixed" summary plus the full text.
-          # Written to a file (never appended), so repeated publishes cannot
-          # duplicate the changelog. Fails loudly if the section is missing.
-          python3 tools/release_notes.py \
-            --changelog CHANGELOG.md \
-            --version "$VERSION" \
-            --commit "$GITHUB_SHA" \
-            --repo "$GH_REPO" \
-            --timestamp "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-            --output release-notes.md
-
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-
-          if [ "$RELEASE_EXISTS" = "true" ]; then
-            echo "Version $VERSION unchanged: replacing assets on $TAG"
-            # Keep the tag pointing at the commit that produced these binaries,
-            # so the Release page never shows a stale commit hash.
-            git tag -f "$TAG" "$GITHUB_SHA"
-            git push --force origin "refs/tags/$TAG"
-            for f in "${files[@]}"; do
-              gh release upload "$TAG" "$f" --clobber
-            done
-            gh release edit "$TAG" \
-              --title "PinSight v${VERSION}" \
-              --notes-file release-notes.md
-            # Moving the tag does not update the Release object's own
-            # target_commitish; patch it so the page shows the commit that
-            # actually produced these binaries rather than a stale hash.
-            rid=$(gh api "repos/${GH_REPO}/releases/tags/${TAG}" --jq '.id')
-            gh api -X PATCH "repos/${GH_REPO}/releases/${rid}" \
-              -f target_commitish="$GITHUB_SHA" >/dev/null
-          else
-            echo "New version $VERSION: creating release $TAG"
-            gh release create "$TAG" "${files[@]}" \
-              --title "PinSight v${VERSION}" \
-              --notes-file release-notes.md \
-              --target "$GITHUB_SHA"
-          fi
+          name: pinsight-${{ matrix.target }}-tarball
+          path: dist/*.tar.gz
+          if-no-files-found: ignore
+          overwrite: true

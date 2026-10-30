@@ -6,12 +6,7 @@
 //! directly and compiles a tiny `.rc` file itself; when no SDK is present the
 //! build still succeeds and the exe simply keeps the default icon.
 
-// Only the Windows resource embedding below needs these; on Linux/macOS the
-// script is a no-op, so the imports have to be gated or the Linux CI's
-// `clippy -D warnings` fails on "unused import".
-#[cfg(windows)]
 use std::path::PathBuf;
-#[cfg(windows)]
 use std::process::Command;
 
 fn main() {

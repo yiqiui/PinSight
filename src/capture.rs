@@ -147,126 +147,18 @@ pub fn list_windows() -> Vec<WindowInfo> {
             })
         })
         .collect();
-    out.sort_by_key(|a| std::cmp::Reverse(a.rect.w * a.rect.h));
+    out.sort_by(|a, b| (b.rect.w * b.rect.h).cmp(&(a.rect.w * a.rect.h)));
     out
 }
 
-/// The window Window-recording mode should capture: the frontmost capturable
-/// window that is not one of PinSight's own (the overlay, the HUD pills).
-///
-/// On Windows we take the OS foreground window directly (filtered against our
-/// own titles); on macOS / Linux `xcap` exposes no z-order, so we fall back to
-/// the largest non-PinSight window, which is the right pick in the vast
-/// majority of cases. Recording only needs the window's rectangle and the
-/// monitor it lives on, so we do not bother resolving an `xcap` id here.
-pub fn foreground_window() -> Option<WindowInfo> {
-    let keep = |w: &WindowInfo| !is_own_window(&w.title, &w.app);
-    #[cfg(windows)]
-    {
-        if let Some(w) = windows_foreground_window().filter(keep) {
-            return Some(w);
-        }
-    }
-    list_windows().into_iter().find(keep)
-}
-
-/// Exclude PinSight's own top-level windows so we never try to record the app
-/// itself (the overlay viewport, the always-on-top HUD pills).
-fn is_own_window(title: &str, app: &str) -> bool {
-    let t = title.to_ascii_lowercase();
-    let a = app.to_ascii_lowercase();
-    t.contains("pinsight") || a.contains("pinsight")
-}
-
-#[cfg(windows)]
-fn windows_foreground_window() -> Option<WindowInfo> {
-    use windows::Win32::Foundation::RECT;
-    use windows::Win32::UI::WindowsAndMessaging::{
-        GetForegroundWindow, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, IsWindowVisible,
-    };
-
-    unsafe {
-        let hwnd = GetForegroundWindow();
-        if hwnd.is_invalid() || !IsWindowVisible(hwnd).as_bool() {
-            return None;
-        }
-        // Skip our own windows so a record action launched from inside the app
-        // does not capture the app itself.
-        let len = GetWindowTextLengthW(hwnd).max(0) as usize;
-        let mut buf = vec![0u16; len + 1];
-        GetWindowTextW(hwnd, &mut buf);
-        let title = String::from_utf16_lossy(&buf)
-            .trim_end_matches('\0')
-            .trim()
-            .to_string();
-        if is_own_window(&title, "") {
-            return None;
-        }
-        let mut rect = RECT::default();
-        if GetWindowRect(hwnd, &mut rect).is_ok() {
-            let w = (rect.right - rect.left).max(0) as u32;
-            let h = (rect.bottom - rect.top).max(0) as u32;
-            if w >= 16 && h >= 16 {
-                return Some(WindowInfo {
-                    id: 0,
-                    title,
-                    app: String::new(),
-                    rect: PhysRect {
-                        x: rect.left,
-                        y: rect.top,
-                        w,
-                        h,
-                    },
-                });
-            }
-        }
-        None
-    }
-}
-
-/// Physical-pixel rectangle of a top-level window, by `xcap` id.
-///
-/// Unlike `GetWindowRect`, xcap reports physical pixels regardless of the
-/// calling process's DPI awareness — which matters for the headless CLI, where
-/// winit never runs and the process stays DPI-unaware (Win32 would then hand
-/// back virtualised logical coordinates).
-pub fn window_rect(id: u32) -> Result<PhysRect> {
-    let windows = xcap::Window::all().context("listing windows")?;
-    let window = windows
-        .into_iter()
-        .find(|w| w.id().ok() == Some(id))
-        .ok_or_else(|| anyhow!("window {id} not found"))?;
-    Ok(PhysRect {
-        x: window.x()?,
-        y: window.y()?,
-        w: window.width()?,
-        h: window.height()?,
-    })
-}
-
 /// Capture a single window by its `xcap` id.
-///
-/// WGC window capture needs a COM apartment / message loop that the headless
-/// CLI (`pinsight shot --window`) does not set up; there it fails with
-/// "timed out waiting on channel". Rather than making `--window` unusable in
-/// scripts, fall back to grabbing the window's rectangle from the screen. The
-/// trade-off is that an overlapping window can appear in the fallback — the
-/// same trade-off as the `system` window-shadow mode.
 pub fn grab_window(id: u32) -> Result<RgbaImage> {
     let windows = xcap::Window::all().context("listing windows")?;
     let window = windows
         .into_iter()
         .find(|w| w.id().ok() == Some(id))
         .ok_or_else(|| anyhow!("window {id} not found"))?;
-    match window.capture_image() {
-        Ok(image) => Ok(image),
-        Err(err) => {
-            let rect = window_rect(id)?;
-            grab_physical_rect(rect).with_context(|| {
-                format!("capturing window ({err}); screen-rectangle fallback also failed")
-            })
-        }
-    }
+    window.capture_image().context("capturing window")
 }
 
 /// Mark a top-level window so the Windows.Graphics.Capture pipeline (what xcap
@@ -283,8 +175,8 @@ pub fn grab_window(id: u32) -> Result<RgbaImage> {
 pub fn set_capture_exclusion(title: &str) -> bool {
     use windows::Win32::Foundation::{HWND, LPARAM};
     use windows::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, FindWindowW, GetWindowTextLengthW, GetWindowTextW, SetWindowDisplayAffinity,
-        WDA_EXCLUDEFROMCAPTURE,
+        EnumWindows, FindWindowW, GetWindowTextLengthW, GetWindowTextW,
+        SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE,
     };
 
     let wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
@@ -363,9 +255,10 @@ pub fn grab_monitor(info: &MonitorInfo) -> Result<RgbaImage> {
         .find(|m| m.id().map(|id| id == info.id).unwrap_or(false))
         .ok_or_else(|| anyhow!("monitor {} disappeared", info.id))?;
     let image = monitor.capture_image().context("capturing monitor")?;
-    Ok(with_black_frame_fallback(image, || {
-        with_hidden_hud_pills(|| grab_monitor_gdi(info))
-    }))
+    Ok(with_black_frame_fallback(
+        image,
+        || with_hidden_hud_pills(|| grab_monitor_gdi(info)),
+    ))
 }
 
 /// Paint the current mouse cursor onto a capture.
@@ -402,7 +295,7 @@ pub fn composite_cursor(img: &mut RgbaImage, origin: (i32, i32)) {
 
         // Draw once with a black backdrop and once with white.
         let render = |fill: u32| -> Option<Vec<u8>> {
-            let bmi = BITMAPINFO {
+            let mut bmi = BITMAPINFO {
                 bmiHeader: BITMAPINFOHEADER {
                     biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
                     biWidth: cw,
@@ -416,15 +309,8 @@ pub fn composite_cursor(img: &mut RgbaImage, origin: (i32, i32)) {
             };
             let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
             let dc = CreateCompatibleDC(None);
-            let bmp = match CreateDIBSection(Some(dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0) {
-                Ok(bmp) => bmp,
-                Err(_) => {
-                    // Don't leak the DC on this early-return path (the bits-null
-                    // branch below already cleans up correctly).
-                    let _ = DeleteDC(dc);
-                    return None;
-                }
-            };
+            let bmp = CreateDIBSection(Some(dc), &mut bmi, DIB_RGB_COLORS, &mut bits, None, 0)
+                .ok()?;
             if bits.is_null() {
                 let _ = DeleteObject(HGDIOBJ(bmp.0));
                 let _ = DeleteDC(dc);
@@ -499,84 +385,6 @@ pub fn composite_cursor(img: &mut RgbaImage, origin: (i32, i32)) {
 #[cfg(not(windows))]
 pub fn composite_cursor(_img: &mut RgbaImage, _origin: (i32, i32)) {}
 
-/// Screen-space position of the cursor, or `None` when no cursor is showing.
-#[cfg(windows)]
-pub fn cursor_screen_pos() -> Option<(i32, i32)> {
-    use windows::Win32::UI::WindowsAndMessaging::{CURSORINFO, GetCursorInfo};
-    unsafe {
-        let mut info = CURSORINFO {
-            cbSize: std::mem::size_of::<CURSORINFO>() as u32,
-            ..Default::default()
-        };
-        if GetCursorInfo(&mut info).is_ok() {
-            Some((info.ptScreenPos.x, info.ptScreenPos.y))
-        } else {
-            None
-        }
-    }
-}
-
-// Only the Windows cursor-effects paths call this; on other platforms it is a
-// stub that exists for signature parity with the Windows build.
-#[cfg_attr(not(windows), allow(dead_code))]
-#[cfg(not(windows))]
-pub fn cursor_screen_pos() -> Option<(i32, i32)> {
-    None
-}
-
-/// Draw the cursor highlight ring (see `effects`) around the live cursor onto a
-/// capture. `origin` is the screen-space top-left of `img`; the ring is placed
-/// relative to it.
-#[cfg(windows)]
-pub fn composite_cursor_effects(
-    img: &mut RgbaImage,
-    origin: (i32, i32),
-    highlight: [u8; 3],
-    radius: u32,
-) {
-    if let Some((cx, cy)) = cursor_screen_pos() {
-        crate::effects::highlight_ring(img, (cx - origin.0, cy - origin.1), highlight, radius);
-    }
-}
-
-#[cfg(not(windows))]
-pub fn composite_cursor_effects(
-    _img: &mut RgbaImage,
-    _origin: (i32, i32),
-    _highlight: [u8; 3],
-    _radius: u32,
-) {
-}
-
-/// Bitmask of currently-pressed mouse buttons: `1` = left, `2` = right,
-/// `4` = middle. Polled (not hooked) so it works from any thread, including the
-/// recorder worker which has no message pump for a low-level mouse hook.
-#[cfg(windows)]
-pub fn mouse_buttons_down() -> u8 {
-    use windows::Win32::UI::Input::KeyboardAndMouse::{
-        GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON,
-    };
-    let mut mask = 0u8;
-    unsafe {
-        if GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0 {
-            mask |= 1;
-        }
-        if GetAsyncKeyState(VK_RBUTTON.0 as i32) < 0 {
-            mask |= 2;
-        }
-        if GetAsyncKeyState(VK_MBUTTON.0 as i32) < 0 {
-            mask |= 4;
-        }
-    }
-    mask
-}
-
-#[cfg_attr(not(windows), allow(dead_code))]
-#[cfg(not(windows))]
-pub fn mouse_buttons_down() -> u8 {
-    0
-}
-
 /// True when every sampled pixel of `img` is black — the signature of a failed
 /// capture rather than a dark desktop. A genuinely black screen is harmless:
 /// the fallback returns the same black image and the caller keeps the first.
@@ -606,7 +414,8 @@ fn enum_hud_pill_hwnds() -> Vec<windows::Win32::Foundation::HWND> {
         hwnd: windows::Win32::Foundation::HWND,
         lparam: LPARAM,
     ) -> windows::core::BOOL {
-        let found = unsafe { &mut *(lparam.0 as *mut Vec<windows::Win32::Foundation::HWND>) };
+        let found =
+            unsafe { &mut *(lparam.0 as *mut Vec<windows::Win32::Foundation::HWND>) };
         if !unsafe { IsWindowVisible(hwnd) }.as_bool() {
             return true.into();
         }
@@ -641,7 +450,7 @@ fn enum_hud_pill_hwnds() -> Vec<windows::Win32::Foundation::HWND> {
 /// WDA already handles it).
 #[cfg(windows)]
 fn with_hidden_hud_pills<R>(f: impl FnOnce() -> R) -> R {
-    use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_SHOWNA, ShowWindow};
+    use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE, SW_SHOWNA};
     let hwnds = enum_hud_pill_hwnds();
     if hwnds.is_empty() {
         return f();
@@ -795,7 +604,7 @@ fn grab_virtual_screen_gdi() -> Result<(i32, i32, RgbaImage)> {
             bmiColors: [Default::default(); 1],
         };
         let mut info = info;
-        let mut buf = vec![0u8; (vw as usize) * (vh as usize) * 4];
+        let mut buf = vec![0u8; (vw * vh * 4) as usize];
         let lines = GetDIBits(
             mem,
             bmp,
@@ -936,7 +745,8 @@ pub fn grab_physical_rect(rect: PhysRect) -> Result<RgbaImage> {
             (iy0 - rect.y) as i64,
         );
     }
-    Ok(with_black_frame_fallback(out, || {
-        with_hidden_hud_pills(|| grab_rect_gdi(rect))
-    }))
+    Ok(with_black_frame_fallback(
+        out,
+        || with_hidden_hud_pills(|| grab_rect_gdi(rect)),
+    ))
 }

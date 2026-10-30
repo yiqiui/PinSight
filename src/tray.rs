@@ -18,8 +18,7 @@ use std::sync::mpsc::Sender;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::{
-    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
-    Shell_NotifyIconW,
+    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconFromResourceEx, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
@@ -119,7 +118,7 @@ pub fn icon_from_rgba(width: u32, height: u32, rgba: &[u8]) -> Option<HICON> {
         return None;
     }
     unsafe {
-        let bmi = BITMAPINFO {
+        let mut bmi = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
                 biWidth: width as i32,
@@ -132,7 +131,7 @@ pub fn icon_from_rgba(width: u32, height: u32, rgba: &[u8]) -> Option<HICON> {
             ..Default::default()
         };
         let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
-        let color = CreateDIBSection(None, &bmi, DIB_RGB_COLORS, &mut bits, None, 0).ok()?;
+        let color = CreateDIBSection(None, &mut bmi, DIB_RGB_COLORS, &mut bits, None, 0).ok()?;
         if bits.is_null() {
             let _ = DeleteObject(HGDIOBJ(color.0));
             return None;
@@ -171,23 +170,10 @@ pub fn icon_from_rgba(width: u32, height: u32, rgba: &[u8]) -> Option<HICON> {
 /// down has to be able to clear the slot again.
 static TRAY_STATE: Mutex<Option<TrayState>> = Mutex::new(None);
 
-/// A Win32 handle that must only be used on the UI thread that created it.
-///
-/// `HICON`/`HWND` are raw pointers with no thread affinity encoded in their
-/// type. `TrayState` lives in a process-wide `Mutex` only so the tray command
-/// channel can reach it; the handles themselves are created and destroyed in
-/// this module on the single UI thread, never dereferenced from another
-/// thread. This newtype makes that invariant explicit: unlike a bare
-/// `unsafe impl<T> Send + Sync`, it cannot be constructed generically from an
-/// arbitrary `T` elsewhere in the crate.
+/// `HICON`/`HWND` are plain pointers. They are only ever touched on the UI
+/// thread, which is what makes the static sound.
 #[derive(Clone, Copy)]
 struct Handle<T>(T);
-
-// SAFETY: `Handle` is private to this module and every instance is created
-// below from a handle obtained on the UI thread. All reads/writes of the
-// underlying pointer (`DestroyIcon`, `Shell_NotifyIconW`, `DefWindowProcW`)
-// happen in functions on that same thread. The `Mutex` only moves the wrapper
-// between threads; it never exposes the raw pointer outside this module.
 unsafe impl<T> Send for Handle<T> {}
 unsafe impl<T> Sync for Handle<T> {}
 
@@ -278,40 +264,6 @@ impl Tray {
             state.items = items;
         }
     }
-
-    /// Update the hover tooltip (e.g. after switching UI language). The menu
-    /// rows come from `set_items`; the tip needs a shell NIM_MODIFY because it
-    /// is cached in the notification-area icon, not rebuilt on menu open.
-    pub fn set_tip(&self, tip: String) {
-        // Copy out what we need, drop the guard, THEN call into the shell.
-        // Holding TRAY_STATE across Shell_NotifyIconW (which waits on explorer)
-        // would block the tray wndproc's own lock_state calls and freeze the
-        // whole tray if explorer stalled — the same rule Drop/show_menu follow.
-        let (hwnd, wide) = {
-            let mut slot = match TRAY_STATE.lock() {
-                Ok(slot) => slot,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            let Some(state) = slot.as_mut() else {
-                return;
-            };
-            state.tip = tip;
-            let mut wide: [u16; 128] = [0; 128];
-            for (dst, unit) in wide.iter_mut().zip(state.tip.encode_utf16()) {
-                *dst = unit;
-            }
-            (state.hwnd.0, wide)
-        }; // guard released here
-        let data = NOTIFYICONDATAW {
-            cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
-            hWnd: hwnd,
-            uID: 1,
-            uFlags: NIF_TIP,
-            szTip: wide,
-            ..Default::default()
-        };
-        let _ = unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) };
-    }
 }
 
 impl Drop for Tray {
@@ -395,11 +347,7 @@ fn create_message_window() -> Option<HWND> {
             ..Default::default()
         };
         // A previous run in this process may have registered it already.
-        if RegisterClassW(&wc) == 0 {
-            // Without a registered class CreateWindowW fails and the tray icon
-            // silently never appears. Make that diagnosable instead.
-            tracing::error!("RegisterClassW failed for the PinSight tray window class");
-        }
+        let _ = RegisterClassW(&wc);
 
         CreateWindowExW(
             WINDOW_EX_STYLE::default(),
@@ -502,9 +450,9 @@ fn show_main_window() {
 }
 
 fn run_command(id: u32) {
-    let found = lock_state()
-        .as_ref()
-        .and_then(|state| find_command(&state.items, id));
+    let found = lock_state().as_ref().and_then(|state| {
+        find_command(&state.items, id)
+    });
     tracing::debug!(id, ?found, "tray run_command");
     if let Some(command) = found {
         send_command(command);
@@ -520,6 +468,9 @@ fn find_command(items: &[TrayItem], id: u32) -> Option<TrayCommand> {
                 command,
                 ..
             } if *item_id == id => return Some(*command),
+            TrayItem::Submenu { id: item_id, items, .. } if *item_id == id => {
+                return None;
+            }
             TrayItem::Submenu { items, .. } => {
                 if let Some(found) = find_command(items, id) {
                     return Some(found);

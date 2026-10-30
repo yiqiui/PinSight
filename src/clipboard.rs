@@ -7,7 +7,6 @@
 //!   instead of inlining it.
 //! * `Disabled` does nothing — the capture is still saved or pinned.
 
-#[cfg(windows)]
 use std::path::Path;
 
 use image::RgbaImage;
@@ -49,7 +48,6 @@ fn copy_as_file(config: &Config, image: &RgbaImage) -> anyhow::Result<()> {
     let options = crate::util::SaveOptions {
         template: config.name_template.clone(),
         quality: config.image_quality,
-        max_kb: (config.save_max_kb > 0).then_some(config.save_max_kb as usize),
         format: config.image_format,
         title: String::new(),
         decorations: config.decorations.clone(),
@@ -77,11 +75,11 @@ fn copy_as_file(_config: &Config, image: &RgbaImage) -> anyhow::Result<()> {
 #[cfg(windows)]
 fn set_clipboard_file(path: &Path) -> anyhow::Result<()> {
     use std::os::windows::ffi::OsStrExt;
-    use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, POINT};
+    use windows::Win32::Foundation::{HANDLE, POINT};
     use windows::Win32::System::DataExchange::{
         CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
     };
-    use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+    use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
     use windows::Win32::System::Ole::CF_HDROP;
     use windows::Win32::UI::Shell::DROPFILES;
     use windows::core::BOOL;
@@ -97,54 +95,33 @@ fn set_clipboard_file(path: &Path) -> anyhow::Result<()> {
 
     unsafe {
         let hglobal = GlobalAlloc(GMEM_MOVEABLE, bytes)?;
-        // From here on, `hglobal` is owned by this scope until SetClipboardData
-        // succeeds (it takes ownership on success only). Every early return
-        // frees it exactly once; `handed_off` prevents a double free.
-        let mut handed_off = false;
-        let free_on_exit = |handed_off: bool| {
-            if !handed_off {
-                let _ = GlobalFree(Some(HGLOBAL(hglobal.0)));
-            }
+        let base = GlobalLock(hglobal) as *mut u8;
+        if base.is_null() {
+            return Err(anyhow::anyhow!("GlobalLock returned null"));
+        }
+        // DROPFILES.pFiles is the byte offset where the file list begins.
+        let header = DROPFILES {
+            pFiles: struct_size as u32,
+            pt: POINT { x: 0, y: 0 },
+            fNC: BOOL(0),
+            fWide: BOOL(1),
         };
+        std::ptr::write(base as *mut DROPFILES, header);
+        let strings = base.add(struct_size) as *mut u16;
+        std::ptr::copy_nonoverlapping(wide.as_ptr(), strings, wide.len());
+        // Extra null terminator already accounted for by `wide.len() + 1`.
+        *strings.add(wide.len()) = 0;
+        let _ = GlobalUnlock(hglobal);
 
-        let result = (|| -> anyhow::Result<()> {
-            let base = GlobalLock(hglobal) as *mut u8;
-            if base.is_null() {
-                return Err(anyhow::anyhow!("GlobalLock returned null"));
-            }
-            // DROPFILES.pFiles is the byte offset where the file list begins.
-            let header = DROPFILES {
-                pFiles: struct_size as u32,
-                pt: POINT { x: 0, y: 0 },
-                fNC: BOOL(0),
-                fWide: BOOL(1),
-            };
-            std::ptr::write(base as *mut DROPFILES, header);
-            let strings = base.add(struct_size) as *mut u16;
-            std::ptr::copy_nonoverlapping(wide.as_ptr(), strings, wide.len());
-            // Extra null terminator already accounted for by `wide.len() + 1`.
-            *strings.add(wide.len()) = 0;
-            let _ = GlobalUnlock(hglobal);
-
-            OpenClipboard(None)?;
-            // Once the clipboard is open it MUST be closed on every path, even
-            // if EmptyClipboard fails — otherwise all other apps are blocked.
-            let clipboard_result = (|| -> anyhow::Result<()> {
-                EmptyClipboard()?;
-                let set = SetClipboardData(CF_HDROP.0 as u32, Some(HANDLE(hglobal.0)));
-                match set {
-                    Ok(_) => {
-                        handed_off = true;
-                        Ok(())
-                    }
-                    Err(e) => Err(e.into()),
-                }
-            })();
-            let _ = CloseClipboard();
-            clipboard_result
-        })();
-
-        free_on_exit(handed_off);
-        result
+        OpenClipboard(None)?;
+        EmptyClipboard()?;
+        // SetClipboardData takes ownership of the handle; do not free it.
+        let result = SetClipboardData(
+            CF_HDROP.0 as u32,
+            Some(HANDLE(hglobal.0 as *mut std::ffi::c_void)),
+        );
+        let _ = CloseClipboard();
+        result?;
+        Ok(())
     }
 }

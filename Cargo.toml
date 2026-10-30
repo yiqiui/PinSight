@@ -1,11 +1,11 @@
 [package]
 name = "pinsight"
-version = "0.1.5"
+version = "0.1.0"
 edition = "2024"
 description = "Native screenshot, annotation, pinboard, long-capture and recording tool with an MCP server — no WebView."
-license = "Apache-2.0"
+license = "MIT"
 authors = ["PinSight contributors"]
-repository = "https://cnb.cool/yiqiui/PinSight"
+repository = "https://github.com/your-org/PinSight"
 keywords = ["screenshot", "pin", "mcp", "egui", "windows"]
 categories = ["graphics", "gui"]
 rust-version = "1.85"
@@ -17,16 +17,7 @@ arboard = "3.7.0"
 base64 = "0.23.1"
 chrono = "0.4.45"
 dirs = "7.0.0"
-# `x11`/`wayland` are winit 0.30's non-default Linux backends: with
-# `default-features = false` they must be listed or `winit` fails to compile
-# on Linux with "The platform you're compiling for is not supported".
-# Both are no-ops on Windows and macOS.
-eframe = { version = "0.37.0", default-features = false, features = [
-    "glow",
-    "default_fonts",
-    "x11",
-    "wayland",
-] }
+eframe = { version = "0.37.0", default-features = false, features = ["glow", "default_fonts"] }
 # `monochrome_emoji_fonts` bundles NotoEmoji + emoji-icon-font so the annotation
 # emoji palette and emoji stamps actually render; without it egui's default
 # Proportional family has no emoji glyphs and the palette draws blank buttons.
@@ -36,26 +27,14 @@ enigo = "0.6.1"
 gif = "0.14.2"
 global-hotkey = "0.9.0"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "bmp", "tiff", "gif"] }
-# Direct winit access for `Window::set_taskbar_icon`: egui's `ViewportCommand::Icon`
-# only updates the SMALL (title-bar) icon; the taskbar uses the BIG icon channel
-# which egui never touches. Must stay on the same 0.30 line eframe uses.
-winit = { version = "0.30", default-features = false }
 memmap2 = "0.9"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
-# SHA-256 verification of downloaded updates (defence against corruption /
-# tampering). `hex` is only used to encode the digest.
-sha2 = "0.10"
-# CSPRNG for the MCP loopback HTTP bearer token.
-getrandom = "0.3"
-hex = "0.4"
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "multipart", "json", "rustls-tls", "socks"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "multipart", "json", "rustls-tls"] }
 tiny-skia = "0.12.0"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 xcap = { version = "0.9.8", features = ["wgc"] }
-qrcode = { version = "0.14.1", default-features = false }
-rqrr = { version = "0.10.1", default-features = false }
 
 # Windows-only bindings (native pin windows, UI-language detection). Keeping them
 # target-gated is what lets the same tree build for macOS and Linux.
@@ -66,13 +45,10 @@ features = [
     "Win32_UI_WindowsAndMessaging",
     "Win32_Graphics_Gdi",
     "Win32_Graphics_Dxgi",
-    "Win32_Graphics_Dwm",
     "Win32_Security",
     "Win32_System_LibraryLoader",
     "Win32_System_Threading",
     "Win32_UI_Input_KeyboardAndMouse",
-    "Win32_UI_Accessibility",
-    "Win32_System_Com",
     "Win32_Globalization",
     "Win32_UI_Shell",
     "Win32_System_Memory",
@@ -102,20 +78,6 @@ objc2-vision = "0.3"
 # code degrades to a clear error otherwise.
 [target.'cfg(target_os = "linux")'.dependencies]
 leptess = "0.14"
-x11rb = { version = "0.14.0", default-features = false }
-# Linux trays go through GTK (libappindicator); `tray-icon` builds its menu with
-# `gtk::Menu`, which panics with "GTK has not been initialized" unless the app
-# calls `gtk::init()` first. eframe/winit does not do it on X11/Wayland, so the
-# Linux build pulls gtk in directly and initialises it once before the tray is
-# created (see `tray_stub::ensure_gtk`).
-gtk = "0.18"
-
-# macOS / Linux system tray. Windows uses its own native Win32 implementation
-# in `tray.rs`; other platforms use tray-icon (NSStatusItem on macOS,
-# StatusNotifierItem/AppIndicator on Linux). Linux CI installs
-# libayatana-appindicator3-dev for the gtk feature.
-[target.'cfg(not(windows))'.dependencies]
-tray-icon = "0.24"
 
 # Native file pickers for the custom background image. rfd maps to the
 # platform dialog (IFileOpenDialog / NSOpenPanel / zenity) without a WebView.
@@ -140,7 +102,5 @@ strip = true
 panic = "abort"
 # Optimise for size rather than speed: this is a GUI tool whose hot paths are
 # I/O-bound (screen capture, codecs), so the few percent of runtime "s" costs is
-# invisible, while it sheds roughly 1.5 MB of code. The on-disk exe lands
-# around 10 MB (UPX brings it to ~3.8 MB); the size win from "s" is real but
-# secondary to LTO + one codegen unit + stripped symbols.
+# invisible, while it removes ~1.5 MB of code (8.7 MB → ~7.2 MB).
 opt-level = "s"

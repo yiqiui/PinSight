@@ -12,9 +12,7 @@
 //! ever returns `Result` (it never panics), which matters because the release
 //! profile sets `panic = "abort"`.
 
-use crate::config::{
-    HttpMethod, HttpUpload, LocalUpload, UploadBackend, UploadConfig, UploadPreset, UploadResponse,
-};
+use crate::config::{HttpMethod, HttpUpload, LocalUpload, UploadBackend, UploadConfig, UploadResponse};
 use anyhow::{Context, Result};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -26,19 +24,7 @@ pub fn upload_image(image: &image::RgbaImage, cfg: &UploadConfig) -> Result<Stri
     }
     match cfg.backend {
         UploadBackend::Local => upload_local(image, &cfg.local),
-        UploadBackend::Http => {
-            // A selected host preset derives the HTTP knobs from its template;
-            // `Custom` returns the free-form `http` block unchanged. Check the
-            // preset's required fields first so a missing key yields a clear
-            // message rather than a confusing 401 / relative-URL failure.
-            let secrets = crate::upload_presets::PresetSecrets {
-                token: cfg.preset_token.clone(),
-                endpoint: cfg.preset_endpoint.clone(),
-            };
-            crate::upload_presets::validate(cfg.preset, &secrets).map_err(anyhow::Error::msg)?;
-            let http = cfg.effective_http();
-            upload_http(image, &http, cfg.preset)
-        }
+        UploadBackend::Http => upload_http(image, &cfg.http),
     }
 }
 
@@ -49,19 +35,12 @@ fn upload_local(image: &image::RgbaImage, cfg: &LocalUpload) -> Result<String> {
     std::fs::create_dir_all(&cfg.folder)
         .with_context(|| format!("creating upload folder {}", cfg.folder.display()))?;
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
-    // Batch uploads can hit the same second; without a uniqueness suffix a
-    // later image silently overwrites the earlier one and links collide.
-    let mut path: PathBuf = cfg.folder.join(format!("pinsight-{stamp}.png"));
-    let mut n = 1;
-    while path.exists() {
-        path = cfg.folder.join(format!("pinsight-{stamp}-{n}.png"));
-        n += 1;
-    }
+    let path: PathBuf = cfg.folder.join(format!("pinsight-{stamp}.png"));
     crate::util::save_png_to(image, &path)?;
     Ok(path.to_string_lossy().into_owned())
 }
 
-fn upload_http(image: &image::RgbaImage, cfg: &HttpUpload, preset: UploadPreset) -> Result<String> {
+fn upload_http(image: &image::RgbaImage, cfg: &HttpUpload) -> Result<String> {
     if cfg.url.trim().is_empty() {
         anyhow::bail!("upload.http.url is not set");
     }
@@ -110,37 +89,16 @@ fn upload_http(image: &image::RgbaImage, cfg: &HttpUpload, preset: UploadPreset)
     };
 
     let status = resp.status();
-    // The body only ever carries a link or a short JSON envelope; a hostile
-    // (or broken) server must not be able to balloon memory through it.
-    // `text()` would buffer the whole stream, so copy at most 1 MiB manually.
-    const BODY_LIMIT: usize = 1 << 20;
-    let body = {
-        use std::io::Read;
-        let reader = resp;
-        let mut buf = Vec::new();
-        reader
-            .take((BODY_LIMIT + 1) as u64)
-            .read_to_end(&mut buf)
-            .context("reading the upload response body")?;
-        if buf.len() > BODY_LIMIT {
-            anyhow::bail!("upload response body exceeds 1 MiB");
-        }
-        String::from_utf8_lossy(&buf).into_owned()
-    };
+    let body = resp.text().context("reading the upload response body")?;
     if !status.is_success() {
         anyhow::bail!("upload failed: HTTP {status}\n{body}");
     }
 
-    // A successful PUT (presigned S3/R2 or WebDAV) legitimately returns an
-    // empty body; the shareable link comes from the request URL instead.
-    if let Some(locator) = crate::upload_presets::put_locator(preset, &cfg.url) {
-        return Ok(locator);
-    }
-
     let locator = match cfg.response {
         UploadResponse::Raw => body.trim().to_string(),
-        UploadResponse::Json => extract_json_field(&body, &cfg.json_field)
-            .context("reading the URL from the JSON response")?,
+        UploadResponse::Json => {
+            extract_json_field(&body, &cfg.json_field).context("reading the URL from the JSON response")?
+        }
     };
     if locator.trim().is_empty() {
         anyhow::bail!("upload succeeded but the response contained no URL");
@@ -176,28 +134,6 @@ fn extract_json_field(body: &str, path: &str) -> Result<String> {
     }
 }
 
-/// Upload several image files in order, returning one locator per success.
-/// A single bad file is skipped (its error is dropped) so one corrupt capture
-/// does not abort the rest of the batch; if nothing succeeds the overall call
-/// fails with a clear message. Call on a worker thread, never the GUI.
-pub fn upload_paths(paths: &[PathBuf], cfg: &UploadConfig) -> Result<Vec<String>> {
-    let mut links = Vec::with_capacity(paths.len());
-    for path in paths {
-        if let Ok(img) = image::open(path).map(|img| img.to_rgba8()) {
-            if let Ok(link) = upload_image(&img, cfg) {
-                links.push(link);
-            }
-        }
-    }
-    if links.is_empty() && !paths.is_empty() {
-        anyhow::bail!(
-            "none of the {} selected images could be uploaded",
-            paths.len()
-        );
-    }
-    Ok(links)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -205,10 +141,7 @@ mod tests {
     #[test]
     fn reads_nested_json_field() {
         let body = r#"{"data":{"url":"https://x/y.png"}}"#;
-        assert_eq!(
-            extract_json_field(body, "data.url").unwrap(),
-            "https://x/y.png"
-        );
+        assert_eq!(extract_json_field(body, "data.url").unwrap(), "https://x/y.png");
     }
 
     #[test]
@@ -219,7 +152,8 @@ mod tests {
 
     #[test]
     fn local_upload_writes_a_file() {
-        let dir = std::env::temp_dir().join(format!("pinsight-upload-test-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("pinsight-upload-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let cfg = LocalUpload {
             folder: dir.clone(),
@@ -228,60 +162,5 @@ mod tests {
         let out = upload_local(&img, &cfg).unwrap();
         assert!(std::path::Path::new(&out).exists());
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn upload_paths_returns_one_link_per_success() {
-        use crate::config::UploadBackend;
-        let dir =
-            std::env::temp_dir().join(format!("pinsight-upload-batch-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let mut paths = Vec::new();
-        for i in 0..2 {
-            let p = dir.join(format!("src{i}.png"));
-            image::RgbaImage::from_pixel(2, 2, image::Rgba([i as u8, 0, 0, 255]))
-                .save(&p)
-                .unwrap();
-            paths.push(p);
-        }
-        // A corrupt file is skipped rather than aborting the batch.
-        let bad = dir.join("bad.png");
-        std::fs::write(&bad, b"not an image").unwrap();
-        paths.push(bad);
-
-        let out_dir = dir.join("out");
-        let cfg = crate::config::UploadConfig {
-            enabled: true,
-            backend: UploadBackend::Local,
-            local: LocalUpload {
-                folder: out_dir.clone(),
-            },
-            ..Default::default()
-        };
-        let links = upload_paths(&paths, &cfg).unwrap();
-        assert_eq!(links.len(), 2, "two valid images uploaded, bad one skipped");
-        assert!(std::path::Path::new(&links[0]).exists());
-        assert_eq!(std::fs::read_dir(out_dir).unwrap().count(), 2);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn incomplete_preset_fails_before_any_network_call() {
-        let img = image::RgbaImage::new(2, 2);
-        let mut cfg = UploadConfig {
-            enabled: true,
-            backend: UploadBackend::Http,
-            preset: UploadPreset::Imgur,
-            ..Default::default()
-        };
-        cfg.preset_token.clear();
-        let err = upload_image(&img, &cfg).unwrap_err().to_string();
-        assert!(err.contains("API key"), "unexpected error: {err}");
-
-        cfg.preset = UploadPreset::S3Put;
-        cfg.preset_endpoint.clear();
-        let err = upload_image(&img, &cfg).unwrap_err().to_string();
-        assert!(err.contains("endpoint"), "unexpected error: {err}");
     }
 }

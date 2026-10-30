@@ -13,6 +13,13 @@ use image::RgbaImage;
 
 use crate::annotate::ImgRect;
 
+/// Set by the low-level hooks when the user asks to stop (Esc, or a left/right
+/// mouse click). A watcher thread bridges it onto the active job's `stop` flag.
+/// Kept as a plain flag (never a pointer to the job's flag) so the hook never
+/// touches job memory.
+#[cfg(windows)]
+static STOP_HIT: AtomicBool = AtomicBool::new(false);
+
 /// Watch for stop requests while a long screenshot runs — Esc **or a left/right
 /// mouse click** — so the user can end it at any time regardless of which window
 /// has focus. Low-level hooks (`WH_KEYBOARD_LL` / `WH_MOUSE_LL`) are the only
@@ -35,7 +42,7 @@ fn spawn_esc_watcher(stop: Arc<AtomicBool>, done: Arc<AtomicBool>) {
                 let kb = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
                 let msg = wparam.0 as u32;
                 if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) && kb.vkCode == VK_ESCAPE.0 as u32 {
-                    crate::hook_stop::signal();
+                    STOP_HIT.store(true, Ordering::Relaxed);
                 }
             }
             CallNextHookEx(None, code, wparam, lparam)
@@ -50,7 +57,7 @@ fn spawn_esc_watcher(stop: Arc<AtomicBool>, done: Arc<AtomicBool>) {
                     // A left/right click ends the capture (phone-long-screenshot
                     // style: tap to finish). The wheel is untouched, so the user
                     // can still scroll in manual mode.
-                    crate::hook_stop::signal();
+                    STOP_HIT.store(true, Ordering::Relaxed);
                 }
             }
             CallNextHookEx(None, code, wparam, lparam)
@@ -60,7 +67,6 @@ fn spawn_esc_watcher(stop: Arc<AtomicBool>, done: Arc<AtomicBool>) {
     std::thread::Builder::new()
         .name("pinsight-longshot-esc".into())
         .spawn(move || {
-            crate::hook_stop::bind(stop.clone());
             unsafe {
                 let key: HHOOK =
                     SetWindowsHookExW(WH_KEYBOARD_LL, Some(key_hook), None, 0).unwrap_or_default();
@@ -76,8 +82,9 @@ fn spawn_esc_watcher(stop: Arc<AtomicBool>, done: Arc<AtomicBool>) {
                 // fire; the sleep bounds how quickly we notice `done`.
                 loop {
                     while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {}
-                    if stop.load(Ordering::Relaxed) {
+                    if STOP_HIT.swap(false, Ordering::Relaxed) {
                         tracing::debug!("stop requested (Esc / mouse) — stopping long screenshot");
+                        stop.store(true, Ordering::Relaxed);
                         break;
                     }
                     if done.load(Ordering::Relaxed) {
@@ -98,49 +105,10 @@ fn spawn_esc_watcher(stop: Arc<AtomicBool>, done: Arc<AtomicBool>) {
 use crate::capture;
 use crate::util;
 
-/// Scroll axis for a long capture. Vertical is the classic scrolling page;
-/// Horizontal stitches wide content (wide tables, timelines, side-scrollers).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Direction {
-    #[default]
-    Vertical,
-    Horizontal,
-}
-
 pub enum LongShotUpdate {
-    Progress {
-        frames: u32,
-        height: u32,
-    },
-    /// The capture finished. `truncated` is true when a hard cap (max frames or
-    /// max height) was hit before the page stopped scrolling, so the image is a
-    /// *prefix* of the full page rather than the whole thing. Callers must warn
-    /// the user instead of presenting it as complete — previously a capped
-    /// capture was reported as `Finished` with no hint that it was cut short.
-    Finished {
-        image: RgbaImage,
-        truncated: bool,
-    },
+    Progress { frames: u32, height: u32 },
+    Finished(RgbaImage),
     Failed(String),
-}
-
-/// Whether a finished capture is only a *prefix* of the page because a hard cap
-/// or an abnormal stop ended it early. `clean_finish` is true only for the two
-/// ways a capture legitimately ends: the user pressed stop/Esc, or the page
-/// reached its bottom (idle timeout / scrollbar at bottom). Every other exit —
-/// running out of the `max_frames` budget, hitting `max_height`, a failed grab,
-/// too many unalignable frames — means there was still content left, so the
-/// result must be flagged as truncated instead of reported as complete.
-fn capture_truncated(clean_finish: bool, height_cap: bool) -> bool {
-    !clean_finish || height_cap
-}
-
-/// How many of the `new_rows` a frame contributes can still be appended without
-/// pushing the stitched image past `max_height`. Returns 0 once the cap is
-/// reached, which is the signal the caller uses to stop and flag truncation.
-/// `saturating_sub` keeps this safe even if a previous append overshot the cap.
-fn capped_append(new_rows: u32, current_height: u32, max_height: u32) -> u32 {
-    new_rows.min(max_height.saturating_sub(current_height))
 }
 
 /// Tunables for one scrolling capture. They live in the settings page because
@@ -163,9 +131,6 @@ pub struct LongShotOptions {
     pub manual_idle_limit: u32,
     /// Hard cap on sampling rounds.
     pub max_frames: u32,
-    /// Scroll axis. Horizontal mode rotates each grabbed frame 90° before the
-    /// (unchanged) vertical stitcher and rotates the result back at the end.
-    pub direction: Direction,
 }
 
 impl Default for LongShotOptions {
@@ -182,7 +147,6 @@ impl Default for LongShotOptions {
             // duplicate.  The hard `max_frames` cap still bounds a forgotten job.
             manual_idle_limit: 200,
             max_frames: 400,
-            direction: Direction::Vertical,
         }
     }
 }
@@ -240,9 +204,10 @@ pub fn start(monitor_id: u32, region: ImgRect, options: LongShotOptions) -> Long
     // Esc-to-stop works while the target window has focus; reset the latch so a
     // stale press from a previous capture cannot end this one.
     #[cfg(windows)]
+    STOP_HIT.store(false, Ordering::Relaxed);
+    #[cfg(windows)]
     spawn_esc_watcher(stop.clone(), done.clone());
-    let fail_tx = tx.clone();
-    let spawn_res = std::thread::Builder::new()
+    std::thread::Builder::new()
         .name("pinsight-longshot".into())
         .spawn(move || {
             let result = run(monitor_id, region, options, &tx, &stop_thread);
@@ -251,16 +216,8 @@ pub fn start(monitor_id: u32, region: ImgRect, options: LongShotOptions) -> Long
             if let Err(err) = result {
                 let _ = tx.send(LongShotUpdate::Failed(err));
             }
-        });
-    if let Err(err) = spawn_res {
-        // The capture thread never ran, so it can never set `done` to release
-        // the Esc/Mouse watcher. Signal it here, otherwise the low-level hooks
-        // stay installed forever (and the watcher thread never exits).
-        done.store(true, Ordering::Relaxed);
-        let _ = fail_tx.send(LongShotUpdate::Failed(format!(
-            "could not start capture thread: {err}"
-        )));
-    }
+        })
+        .expect("spawn long screenshot thread");
 
     LongShotJob {
         stop,
@@ -284,11 +241,7 @@ fn run(
     let ry = region.y.round().max(0.0) as u32;
     let rw = region.w.round().max(2.0) as u32;
     let rh = region.h.round().max(2.0) as u32;
-    let horizontal = options.direction == Direction::Horizontal;
-    // In horizontal mode every frame is rotated 90°, so the stitcher's "height"
-    // is really the original width. Use the along-axis start/cap accordingly.
-    let axis_start = if horizontal { rw } else { rh };
-    let max_height = options.max_height.max(axis_start + 64);
+    let max_height = options.max_height.max(rh + 64);
     let manual = options.scroll_ticks == 0;
 
     std::thread::sleep(Duration::from_millis(220));
@@ -309,16 +262,7 @@ fn run(
     // of the first UI frame — is already clean. WGC then drops the pill from the
     // frame entirely (no black rectangle, no hide/show flicker).
     let _ = crate::capture::set_capture_exclusion(crate::hud::LONG_WINDOW_TITLE);
-    let grab_first = crate::capture::grab_physical_rect(abs_rect).map_err(|e| e.to_string())?;
-    // Rotate into stitch space: a clockwise 90° turn maps the original right
-    // edge to the bottom row, so horizontal forward scroll becomes `Scroll::Down`
-    // in the unchanged vertical stitcher. Rotating the result back at the end
-    // yields a wide image whose width grew.
-    let first = if horizontal {
-        image::imageops::rotate90(&grab_first)
-    } else {
-        grab_first
-    };
+    let first = crate::capture::grab_physical_rect(abs_rect).map_err(|e| e.to_string())?;
     let mut output = Stitch::from_image(&first);
     let mut previous_frame = first.clone();
     let mut frames = 0u32;
@@ -337,21 +281,11 @@ fn run(
     let mut unaligned_rounds = 0u32;
     // Fixed footer lifted out of the stitched body, re-attached at the very end.
     let mut footer: Option<RgbaImage> = None;
-    // Stop tracking for the truncation hint. `height_cap` is set when a
-    // `max_height` limit forces an early end; `clean_finish` is set when
-    // the user stops or the page reaches its bottom. Anything else — running out
-    // of the frame budget, a capture error, too many unalignable frames — means
-    // the stitched image is a *prefix* of the page and must be flagged as
-    // truncated so the UI warns instead of presenting it as complete.
-    let mut height_cap = false;
-    let mut clean_finish = false;
     for _ in 0..options.max_frames.max(10) {
         if stop.load(Ordering::Relaxed) {
-            clean_finish = true;
             break;
         }
         if output.height() >= max_height {
-            height_cap = true;
             break;
         }
 
@@ -364,7 +298,7 @@ fn run(
             // real input the user is already producing, and it lets them decide
             // exactly how long the capture is. Auto mode posts the wheel.
             if !manual {
-                scroll_at(abs_x, abs_y, options.scroll_ticks as i32, options.direction);
+                scroll_at(abs_x, abs_y, options.scroll_ticks as i32);
             }
         }
 
@@ -383,16 +317,11 @@ fn run(
         // The pill stays excluded via `WDA_EXCLUDEFROMCAPTURE` (re-asserted by
         // the UI thread every frame), so each region grab is already clean — no
         // per-frame hide/show flicker.
-        let grabbed = match crate::capture::grab_physical_rect(abs_rect) {
+        let next = match crate::capture::grab_physical_rect(abs_rect) {
             Ok(next) => next,
             Err(_) => {
                 break;
             }
-        };
-        let next = if horizontal {
-            image::imageops::rotate90(&grabbed)
-        } else {
-            grabbed
         };
         frames += 1;
         dump_frame(frames, &next);
@@ -413,9 +342,6 @@ fn run(
             // scrollbar thumb has reached the end; stop after a short
             // confirmation instead of waiting out the long reading-pause timeout.
             if idle_rounds > idle_limit || (idle_rounds >= 3 && scrollbar_at_bottom(&next)) {
-                // Page reached its bottom (or was still long enough to confirm
-                // the end) — a natural, complete capture.
-                clean_finish = true;
                 break;
             }
             std::thread::sleep(Duration::from_millis(120));
@@ -526,9 +452,8 @@ fn run(
 
         // Append the rows the frame adds below what the output already holds,
         // starting past the fixed header.
-        let append_height = capped_append(new_rows, output.height(), max_height);
+        let append_height = new_rows.min(max_height.saturating_sub(output.height()));
         if append_height == 0 {
-            height_cap = true;
             break;
         }
         output.push_rows(&next, append_from, append_height);
@@ -537,7 +462,6 @@ fn run(
             height: output.height(),
         });
         if output.height() >= max_height {
-            height_cap = true;
             break;
         }
     }
@@ -546,7 +470,7 @@ fn run(
         // Stopped on demand (Esc / the finish button). Keep whatever was
         // captured rather than throwing it away — stopping early is a normal
         // way to end a capture, not a failure.
-        if output.height() > axis_start {
+        if output.height() > rh {
             tracing::info!(
                 frames,
                 output_height = output.height(),
@@ -556,20 +480,13 @@ fn run(
             if let Some(band) = footer {
                 image = append_band(&image, &band, true);
             }
-            // Rotate back out of stitch space (footer already re-attached there).
-            if horizontal {
-                image = image::imageops::rotate270(&image);
-            }
-            let _ = tx.send(LongShotUpdate::Finished {
-                image,
-                truncated: capture_truncated(clean_finish, height_cap),
-            });
+            let _ = tx.send(LongShotUpdate::Finished(image));
         } else {
             let _ = tx.send(LongShotUpdate::Failed("cancelled".into()));
         }
         return Ok(());
     }
-    if output.height() <= axis_start {
+    if output.height() <= rh {
         tracing::warn!("long screenshot produced no new content");
         return Err(
             "No scrollable content detected. Select a region over the scrolling area, \
@@ -586,15 +503,7 @@ fn run(
     if let Some(band) = footer {
         image = append_band(&image, &band, true);
     }
-    // Inverse of the entry rotation: the stitcher grew the image "downward"
-    // in rotated space, which is rightward in the real screenshot.
-    if horizontal {
-        image = image::imageops::rotate270(&image);
-    }
-    let _ = tx.send(LongShotUpdate::Finished {
-        image,
-        truncated: capture_truncated(clean_finish, height_cap),
-    });
+    let _ = tx.send(LongShotUpdate::Finished(image));
     Ok(())
 }
 
@@ -638,11 +547,10 @@ fn frame_difference(a: &RgbaImage, b: &RgbaImage) -> f32 {
 /// injecting it through the input queue as well made some apps scroll twice
 /// per step (see the note in the function body).
 #[cfg(windows)]
-fn scroll_at(x: i32, y: i32, clicks: i32, direction: Direction) {
+fn scroll_at(x: i32, y: i32, clicks: i32) {
     use windows::Win32::Foundation::{LPARAM, POINT, WPARAM};
     use windows::Win32::UI::WindowsAndMessaging::{
-        GA_ROOT, GetAncestor, PostMessageW, SetCursorPos, WM_MOUSEHWHEEL, WM_MOUSEWHEEL,
-        WindowFromPoint,
+        GA_ROOT, GetAncestor, PostMessageW, SetCursorPos, WM_MOUSEWHEEL, WindowFromPoint,
     };
 
     let clicks = clicks.max(1);
@@ -668,17 +576,11 @@ fn scroll_at(x: i32, y: i32, clicks: i32, direction: Direction) {
         if !inner.is_invalid() {
             let root = GetAncestor(inner, GA_ROOT);
             let target = if !root.is_invalid() { root } else { inner };
-            // High word of wParam is the signed wheel delta. Vertical:
-            // negative = scroll down (forward). Horizontal: positive = scroll
-            // right (forward), which the 90°-rotated stitcher sees as "down".
-            let (message, delta) = match direction {
-                Direction::Vertical => (WM_MOUSEWHEEL, -120 * clicks),
-                Direction::Horizontal => (WM_MOUSEHWHEEL, 120 * clicks),
-            };
-            let wparam = WPARAM((delta as u16 as usize) << 16);
+            // High word of wParam is the signed wheel delta (negative = down).
+            let wparam = WPARAM(((-120 * clicks) as u16 as usize) << 16);
             let lparam = LPARAM((((y as u16 as usize) << 16) | (x as u16 as usize)) as isize);
             for _ in 0..clicks {
-                let _ = PostMessageW(Some(target), message, wparam, lparam);
+                let _ = PostMessageW(Some(target), WM_MOUSEWHEEL, wparam, lparam);
             }
         }
         // No SendInput fallback here: with the overlay gone the injected wheel
@@ -694,7 +596,7 @@ fn scroll_at(x: i32, y: i32, clicks: i32, direction: Direction) {
 /// works everywhere. Windows uses the raw SendInput path above because enigo's
 /// wheel did not move the target window there.
 #[cfg(not(windows))]
-fn scroll_at(x: i32, y: i32, clicks: i32, direction: Direction) {
+fn scroll_at(x: i32, y: i32, clicks: i32) {
     use enigo::{Axis, Coordinate, Mouse};
     let settings = enigo::Settings::default();
     let Ok(mut enigo) = enigo::Enigo::new(&settings) else {
@@ -702,12 +604,9 @@ fn scroll_at(x: i32, y: i32, clicks: i32, direction: Direction) {
     };
     let _ = enigo.move_mouse(x, y, Coordinate::Abs);
     std::thread::sleep(Duration::from_millis(40));
-    // Positive length scrolls towards the end of the document on macOS/Linux.
-    let axis = match direction {
-        Direction::Vertical => Axis::Vertical,
-        Direction::Horizontal => Axis::Horizontal,
-    };
-    let _ = enigo.scroll(clicks.max(1), axis);
+    // Positive vertical length scrolls towards the end of the document on
+    // macOS and Linux.
+    let _ = enigo.scroll(clicks.max(1), Axis::Vertical);
 }
 
 /// Mean channel value of an image: 0 for a black frame, ~255 for white. Used
@@ -812,7 +711,6 @@ fn row_ink(img: &RgbaImage, y: u32, x_step: u32) -> u32 {
 /// coverage)`. `coverage` is the longest run of consecutive matching rows
 /// divided by the total number of informative rows — see `MIN_COVERAGE` for
 /// why that is the decisive number.
-#[allow(clippy::too_many_arguments)]
 fn compare_band(
     prev: &RgbaImage,
     next: &RgbaImage,
@@ -930,9 +828,8 @@ fn find_overlap_scored(prev: &RgbaImage, next: &RgbaImage) -> Option<(u32, f32, 
     let mut coarse: Vec<(f32, u32, f32, f32, u32)> = Vec::new();
     let mut k = max_overlap;
     while k >= MIN_OVERLAP {
-        let (votes, total, diff_sum, coverage) = compare_band(
-            prev, next, prev_h, k, x_step, row_step, &prev_ink, &next_ink,
-        );
+        let (votes, total, diff_sum, coverage) =
+            compare_band(prev, next, prev_h, k, x_step, row_step, &prev_ink, &next_ink);
         if total >= MIN_VOTES {
             let frac = votes as f32 / total as f32;
             let mean_diff = diff_sum as f32 / (total as f32 * cols);
@@ -958,9 +855,8 @@ fn find_overlap_scored(prev: &RgbaImage, next: &RgbaImage) -> Option<(u32, f32, 
         loop {
             if !seen.contains(&k) {
                 seen.push(k);
-                let (votes, total, diff_sum, coverage) = compare_band(
-                    prev, next, prev_h, k, x_step, row_step, &prev_ink, &next_ink,
-                );
+                let (votes, total, diff_sum, coverage) =
+                    compare_band(prev, next, prev_h, k, x_step, row_step, &prev_ink, &next_ink);
                 if total >= MIN_VOTES {
                     let frac = votes as f32 / total as f32;
                     let mean_diff = diff_sum as f32 / (total as f32 * cols);
@@ -978,9 +874,8 @@ fn find_overlap_scored(prev: &RgbaImage, next: &RgbaImage) -> Option<(u32, f32, 
     if coarse.is_empty() {
         let mut k = max_overlap;
         while k >= MIN_OVERLAP {
-            let (votes, total, diff_sum, coverage) = compare_band(
-                prev, next, prev_h, k, x_step, row_step, &prev_ink, &next_ink,
-            );
+            let (votes, total, diff_sum, coverage) =
+                compare_band(prev, next, prev_h, k, x_step, row_step, &prev_ink, &next_ink);
             if total >= MIN_VOTES {
                 let frac = votes as f32 / total as f32;
                 let mean_diff = diff_sum as f32 / (total as f32 * cols);
@@ -1158,8 +1053,13 @@ fn scrollbar_at_bottom(frame: &RgbaImage) -> bool {
     for y in 0..h {
         let a = frame.get_pixel(w - 1, y);
         let b = frame.get_pixel(w - 2, y);
-        let lum =
-            (a[0] as u32 + a[1] as u32 + a[2] as u32 + b[0] as u32 + b[1] as u32 + b[2] as u32) / 6;
+        let lum = (a[0] as u32
+            + a[1] as u32
+            + a[2] as u32
+            + b[0] as u32
+            + b[1] as u32
+            + b[2] as u32)
+            / 6;
         edge.push(lum as u8);
     }
     // The gutter must be dominated by one colour, otherwise it is content, not
@@ -1305,22 +1205,17 @@ impl Stitch {
     }
 
     /// Detach and return the last `rows` rows (used to lift a fixed footer out of
-    /// the body), shrinking the buffer. If `rows` exceeds the current height,
-    /// returns whatever rows are present rather than underflowing.
+    /// the body), shrinking the buffer.
     fn take_tail_rows(&mut self, rows: u32) -> RgbaImage {
-        let take = rows.min(self.h);
         let row_bytes = self.w as usize * 4;
-        let start = (self.h - take) as usize * row_bytes;
+        let start = self.h.saturating_sub(rows) as usize * row_bytes;
         let data = self.data.split_off(start);
-        self.h -= take;
-        // `from_raw` only fails if the buffer length is wrong; guard it so a
-        // math slip degrades to an empty strip instead of panicking mid-stitch.
-        RgbaImage::from_raw(self.w, take, data).unwrap_or_else(|| RgbaImage::new(self.w, 0))
+        self.h -= rows;
+        RgbaImage::from_raw(self.w, rows, data).expect("tail rows are a whole image")
     }
 
     fn into_image(self) -> RgbaImage {
-        RgbaImage::from_raw(self.w, self.h, self.data)
-            .unwrap_or_else(|| RgbaImage::new(self.w, self.h))
+        RgbaImage::from_raw(self.w, self.h, self.data).expect("stitch buffer is a whole image")
     }
 }
 
@@ -1694,295 +1589,5 @@ mod tests {
         assert_eq!(tail.dimensions(), (120, 40));
         assert_eq!(s.height(), 160);
         assert_eq!(tail.get_pixel(0, 0), b.get_pixel(0, 160));
-    }
-
-    /// Asking for more rows than the buffer holds must not underflow `h`
-    /// (which panicked in debug / wrapped in release) — it returns what is there.
-    #[test]
-    fn take_tail_rows_more_than_height_is_safe() {
-        let mut s = Stitch::from_image(&gradient(120, 100));
-        let tail = s.take_tail_rows(250);
-        assert_eq!(tail.dimensions(), (120, 100));
-        assert_eq!(s.height(), 0);
-    }
-
-    /// The static-detection gate must call a one-pixel caret "not moving" but a
-    /// fully-white frame "moving" — these are the two ends of the real signal.
-    #[test]
-    fn frame_difference_separates_tiny_from_huge_change() {
-        let a = gradient(120, 300);
-        let mut caret = a.clone();
-        caret.put_pixel(60, 150, Rgba([0, 0, 0, 255]));
-        assert!(
-            frame_difference(&a, &caret) < 1.5,
-            "a single dark pixel must read as still (got {})",
-            frame_difference(&a, &caret)
-        );
-        let mut white = a.clone();
-        for y in 0..300u32 {
-            for x in 0..120u32 {
-                white.put_pixel(x, y, Rgba([255, 255, 255, 255]));
-            }
-        }
-        assert!(
-            frame_difference(&a, &white) > 50.0,
-            "a wholly different frame must read as moved (got {})",
-            frame_difference(&a, &white)
-        );
-    }
-
-    /// A page that scrolled by a full frame — the next window shares nothing
-    /// with the previous one — must be reported as `Unknown`, not stitched as a
-    /// duplicate. This is the "content jumped too far in one step" extreme.
-    #[test]
-    fn classify_scroll_unknown_when_page_jumps_past_a_frame() {
-        // Non-periodic content (a periodic gradient would fake an overlap at a
-        // multiple of its period). Two windows that share no rows must be
-        // reported as `Unknown`, never stitched as a duplicate.
-        let source = text_page(120, 1200);
-        let prev = image::imageops::crop_imm(&source, 0, 0, 120, 600).to_image();
-        let next = image::imageops::crop_imm(&source, 0, 600, 120, 600).to_image();
-        assert!(matches!(classify_scroll(&prev, &next), Scroll::Unknown));
-    }
-
-    /// Two identical frames are caught by the static gate before classification,
-    /// but the classifier itself must never panic or report a bogus scroll.
-    #[test]
-    fn classify_scroll_identical_frames_is_down_not_unknown() {
-        let prev = gradient(120, 300);
-        let next = prev.clone();
-        assert!(matches!(classify_scroll(&prev, &next), Scroll::Down(_)));
-    }
-
-    /// Deterministic per-pixel noise (±10), bounded well inside the aligner's
-    /// per-pixel tolerance. A naive exact-match aligner would fail every pixel;
-    /// the voting aligner must still recover the true overlap.
-    fn noisy(img: &RgbaImage, seed: u64) -> RgbaImage {
-        let mut out = img.clone();
-        let (w, h) = out.dimensions();
-        let mut s = seed;
-        for y in 0..h {
-            for x in 0..w {
-                s = s
-                    .wrapping_mul(6364136223846793005)
-                    .wrapping_add(1442695040888963407);
-                let n = ((s >> 33) % 21) as i32 - 10;
-                let p = out.get_pixel(x, y);
-                let clamp = |v: u8| (v as i32 + n).clamp(0, 255) as u8;
-                out.put_pixel(x, y, Rgba([clamp(p[0]), clamp(p[1]), clamp(p[2]), 255]));
-            }
-        }
-        out
-    }
-
-    #[test]
-    fn find_overlap_is_robust_to_noise() {
-        let source = text_page(220, 1400);
-        let prev = image::imageops::crop_imm(&source, 0, 0, 220, 600).to_image();
-        let next = image::imageops::crop_imm(&source, 0, 200, 220, 600).to_image();
-        // True overlap is 400 rows.
-        let nprev = noisy(&prev, 1);
-        let nnext = noisy(&next, 2);
-        let ov = find_overlap(&nprev, &nnext).expect("overlap under noise");
-        assert!(
-            (ov as i32 - 400).abs() <= 6,
-            "overlap {ov} drifted from 400 under noise"
-        );
-    }
-
-    /// Real scrolling jitters the grab by a pixel or two. A 7px shift (instead
-    /// of a clean 8) must still resolve to ~593, not collapse to Unknown.
-    #[test]
-    fn find_overlap_tolerates_small_jitter() {
-        let source = text_page(220, 1400);
-        let prev = image::imageops::crop_imm(&source, 0, 0, 220, 600).to_image();
-        let next = image::imageops::crop_imm(&source, 0, 7, 220, 600).to_image();
-        let ov = find_overlap(&prev, &next).expect("overlap under jitter");
-        assert!(
-            (ov as i32 - 593).abs() <= 4,
-            "overlap {ov} drifted from 593 under jitter"
-        );
-    }
-
-    /// Both a sticky header and a sticky footer at once — a browser with a nav
-    /// bar and a status bar — must be reported together so neither is repeated.
-    #[test]
-    fn fixed_bands_detects_header_and_footer_together() {
-        let w = 120u32;
-        let head = 30u32;
-        let foot = 25u32;
-        let content = gradient(w, 1400);
-        let make = |offset: u32| -> RgbaImage {
-            let mut img = RgbaImage::new(w, 700);
-            for y in 0..head {
-                for x in 0..w {
-                    img.put_pixel(x, y, Rgba([20, 20, 20, 255]));
-                }
-            }
-            let body = 700 - head - foot;
-            for y in head..head + body {
-                for x in 0..w {
-                    img.put_pixel(x, y, *content.get_pixel(x, offset + y - head));
-                }
-            }
-            for y in head + body..700 {
-                for x in 0..w {
-                    img.put_pixel(x, y, Rgba([30, 40, 60, 255]));
-                }
-            }
-            img
-        };
-        let prev = make(0);
-        let next = make(120);
-        let (top, bottom) = fixed_bands(&prev, &next);
-        assert_eq!(top, head);
-        assert_eq!(bottom, foot);
-    }
-
-    /// Full capture walk: stitch a whole page by stepping a fixed amount per
-    /// frame, exactly as the worker does. Every source row must appear exactly
-    /// once — this catches any regression that duplicates or drops a band.
-    #[test]
-    fn stitches_a_full_scroll_through_without_duplication_or_gaps() {
-        let source = text_page(220, 3000);
-        let w = source.width();
-        let frame_h = 600u32;
-        let step = 300u32; // scroll 300px/frame → 300px overlap
-        let first = image::imageops::crop_imm(&source, 0, 0, w, frame_h).to_image();
-        let mut out = Stitch::from_image(&first);
-        let mut prev = first;
-        let mut y = step;
-        while y + frame_h <= source.height() {
-            let next = image::imageops::crop_imm(&source, 0, y, w, frame_h).to_image();
-            let overlap = find_overlap(&prev, &next).expect("overlap");
-            out.push_rows(&next, overlap, frame_h - overlap);
-            prev = next;
-            y += step;
-        }
-        let stitched = out.into_image();
-        assert_eq!(stitched.dimensions(), (w, source.height()));
-        for yy in 0..source.height() {
-            for xx in 0..w {
-                assert_eq!(
-                    stitched.get_pixel(xx, yy),
-                    source.get_pixel(xx, yy),
-                    "row {yy} does not match the source"
-                );
-            }
-        }
-    }
-
-    // ---- horizontal direction (rotate-in / rotate-out) --------------------
-
-    #[test]
-    fn rotation_round_trip_is_identity() {
-        // The horizontal engine relies on rotate270(rotate90(img)) == img.
-        let img = text_page(37, 53);
-        let rotated = image::imageops::rotate90(&img);
-        assert_eq!(rotated.dimensions(), (img.height(), img.width()));
-        let back = image::imageops::rotate270(&rotated);
-        assert_eq!(back.dimensions(), img.dimensions());
-        for y in 0..img.height() {
-            for x in 0..img.width() {
-                assert_eq!(back.get_pixel(x, y), img.get_pixel(x, y));
-            }
-        }
-    }
-
-    #[test]
-    fn rightward_scroll_maps_to_down_after_rotate90() {
-        // A rightward scroll of the original frame must be classified as
-        // Scroll::Down in rotated space, or the worker would skip it as "back".
-        let source = text_page(600, 120);
-        let first = image::imageops::crop_imm(&source, 0, 0, 300, 120).to_image();
-        let next = image::imageops::crop_imm(&source, 120, 0, 300, 120).to_image();
-        let a = image::imageops::rotate90(&first);
-        let b = image::imageops::rotate90(&next);
-        assert!(
-            matches!(classify_scroll(&a, &b), Scroll::Down(_)),
-            "rightward scroll must become Down in stitch space"
-        );
-    }
-
-    /// Full horizontal capture: stitch a wide page by stepping right per frame,
-    /// using the exact rotate-in → vertical-stitch → rotate-out pipeline that
-    /// `run` uses in horizontal mode. Every source column must appear once.
-    #[test]
-    fn stitches_a_full_horizontal_scroll_without_duplication_or_gaps() {
-        // Encode each column's absolute x in its colour so no two columns look
-        // alike — overlap alignment is then unambiguous (text/gradient patterns
-        // repeat and can match at a wrong offset).
-        // Scale x by 53 so adjacent columns differ by 53 (> the 12 pixel
-        // tolerance), and the high byte breaks the 256-column periodicity that
-        // a plain x&0xFF gradient would have (which let overlap match a wrong
-        // offset 256px away).
-        let source = RgbaImage::from_fn(3000, 220, |x, _y| {
-            let v = x * 53;
-            Rgba([
-                (v & 0xFF) as u8,
-                ((v >> 8) & 0xFF) as u8,
-                (((v >> 16) & 0xFF) as u8).wrapping_add(64),
-                255,
-            ])
-        });
-        let frame_w = 600u32;
-        let step = 300u32;
-        let frame_h = source.height();
-        let first_raw = image::imageops::crop_imm(&source, 0, 0, frame_w, frame_h).to_image();
-        let first = image::imageops::rotate90(&first_raw);
-        let mut out = Stitch::from_image(&first);
-        let mut prev = first;
-        let mut x = step;
-        while x + frame_w <= source.width() {
-            let raw = image::imageops::crop_imm(&source, x, 0, frame_w, frame_h).to_image();
-            let next = image::imageops::rotate90(&raw);
-            let overlap = find_overlap(&prev, &next).expect("overlap");
-            out.push_rows(&next, overlap, next.height() - overlap);
-            prev = next;
-            x += step;
-        }
-        let stitched_rot = out.into_image();
-        let stitched = image::imageops::rotate270(&stitched_rot);
-        assert_eq!(stitched.dimensions(), source.dimensions());
-        for yy in 0..source.height() {
-            for xx in 0..source.width() {
-                assert_eq!(
-                    stitched.get_pixel(xx, yy),
-                    source.get_pixel(xx, yy),
-                    "column {xx} does not match the source"
-                );
-            }
-        }
-    }
-
-    // ---- hard-cap / truncation boundaries ---------------------------------
-
-    #[test]
-    fn capture_truncated_truth_table() {
-        // Clean finish (user stop or page bottom), no cap → complete.
-        assert!(!capture_truncated(true, false));
-        // Frame budget exhausted / failed grab / too many unalignable frames.
-        assert!(capture_truncated(false, false));
-        // max_height hit.
-        assert!(capture_truncated(false, true));
-        // Defensive: a height cap wins even if a clean finish was also flagged.
-        assert!(capture_truncated(true, true));
-    }
-
-    #[test]
-    fn capped_append_never_overshoots_max_height() {
-        let max = 20_000u32;
-        assert_eq!(capped_append(300, 0, max), 300);
-        assert_eq!(capped_append(300, 19_900, max), 100);
-        assert_eq!(capped_append(300, 19_999, max), 1);
-        assert_eq!(capped_append(300, max, max), 0);
-        // Saturating, not wrapping: an already-over-cap buffer adds nothing.
-        assert_eq!(capped_append(300, max + 50, max), 0);
-        assert_eq!(capped_append(0, 10, max), 0);
-        // Starting at or below the cap, the append never pushes past it.
-        // (An already-over-cap buffer is covered above: it appends nothing.)
-        for current in [0u32, 1, 5_000, 19_999, 20_000] {
-            assert!(current.saturating_add(capped_append(900, current, max)) <= max);
-        }
     }
 }

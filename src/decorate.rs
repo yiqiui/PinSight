@@ -82,23 +82,16 @@ pub struct WatermarkDeco {
 /// Everything the "decorate" step can do to an image. `None` on a sub-field
 /// means "skip that effect", so a user can mix and match freely.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
-#[serde(default)]
 pub struct Decorations {
     pub border: Option<BorderDeco>,
     pub shadow: Option<ShadowDeco>,
     pub watermark: Option<WatermarkDeco>,
-    /// Corner radius in pixels applied to the whole finished picture (border,
-    /// shadow and all). `None` keeps square corners.
-    pub rounded: Option<u32>,
 }
 
 impl Decorations {
     /// True when no effect is requested; lets the save path skip the clone.
     pub fn is_empty(&self) -> bool {
-        self.border.is_none()
-            && self.shadow.is_none()
-            && self.watermark.is_none()
-            && self.rounded.is_none()
+        self.border.is_none() && self.shadow.is_none() && self.watermark.is_none()
     }
 }
 
@@ -122,104 +115,15 @@ pub fn decorate_image(image: &RgbaImage, deco: &Decorations) -> RgbaImage {
     if let Some(wm) = &deco.watermark {
         apply_watermark(&mut img, wm);
     }
-    if let Some(radius) = deco.rounded {
-        img = round_corners(&img, radius);
-    }
     img
 }
 
-/// Produce a transparent "window card" for a captured window: round the
-/// window's own corners, then cast a soft shadow on an expanded transparent
-/// canvas. Unlike [`decorate_image`] (which rounds the *finished* canvas),
-/// this rounds the content first so the shadow follows the rounded silhouette.
-/// Used by the synthetic window-shadow capture mode.
-pub fn window_shadow_frame(
-    image: &RgbaImage,
-    radius: u32,
-    blur: u32,
-    offset_y: i32,
-    opacity: u8,
-) -> RgbaImage {
-    let rounded = round_corners(image, radius);
-    let shadow = ShadowDeco {
-        blur: blur.clamp(1, MAX_SHADOW_BLUR),
-        offset_x: 0,
-        offset_y: offset_y.clamp(-MAX_SHADOW_OFFSET, MAX_SHADOW_OFFSET),
-        color: [0, 0, 0],
-        opacity,
-    };
-    add_shadow(&rounded, &shadow)
-}
-
-/// Round the four corners of `image` with a one-pixel anti-aliased cutout.
-///
-/// Only the corner bounding boxes are visited, so the cost is independent of
-/// the image area. It runs last so the rounded shape includes the border and
-/// shadow already composited, matching how PixPin-style rounded captures look.
-fn round_corners(image: &RgbaImage, radius: u32) -> RgbaImage {
-    let (w, h) = (image.width(), image.height());
-    if radius == 0 || w == 0 || h == 0 {
-        return image.clone();
-    }
-    let r = radius.min(w / 2).min(h / 2) as f32;
-    let mut out = image.clone();
-    let r2 = r * r;
-    let aa_inner = (r - 1.0).max(0.0).powi(2);
-    // (box min x, box min y, centre x, centre y) for each corner.
-    let corners: [(i32, i32, f32, f32); 4] = [
-        (0, 0, r, r),
-        (w as i32 - r as i32, 0, w as f32 - r, r),
-        (0, h as i32 - r as i32, r, h as f32 - r),
-        (
-            w as i32 - r as i32,
-            h as i32 - r as i32,
-            w as f32 - r,
-            h as f32 - r,
-        ),
-    ];
-    let bw = r as i32;
-    for &(bx, by, cx, cy) in &corners {
-        for y in by..(by + bw).min(h as i32) {
-            for x in bx.max(0)..(bx + bw).min(w as i32) {
-                // Sample the pixel centre, not its corner, so the arc is
-                // symmetric about the true circle boundary.
-                let dx = x as f32 + 0.5 - cx;
-                let dy = y as f32 + 0.5 - cy;
-                let d2 = dx * dx + dy * dy;
-                if d2 >= r2 {
-                    out.put_pixel(x as u32, y as u32, Rgba([0, 0, 0, 0]));
-                } else if d2 >= aa_inner {
-                    // Soft one-pixel edge: scale the existing alpha by coverage.
-                    let coverage = (r - d2.sqrt()).clamp(0.0, 1.0);
-                    let px = out.get_pixel(x as u32, y as u32).0;
-                    out.put_pixel(
-                        x as u32,
-                        y as u32,
-                        Rgba([px[0], px[1], px[2], (px[3] as f32 * coverage) as u8]),
-                    );
-                }
-            }
-        }
-    }
-    out
-}
-
-/// Hard caps for decoration values. `config.json` is deserialised without
-/// validation, so a hand-edited `u32::MAX` width / blur or `i32::MIN` offset
-/// would overflow `w * 2` / `r * 3` (or panic inside `i32::MIN.abs()`) and,
-/// under `panic = "abort"`, take down the whole process on the next capture.
-/// The settings sliders only allow 1..=40 / 2..=48 / ±24; these caps leave
-/// generous headroom while keeping every allocation bounded.
-const MAX_BORDER_WIDTH: u32 = 256;
-const MAX_SHADOW_BLUR: u32 = 256;
-const MAX_SHADOW_OFFSET: i32 = 512;
-
 /// Wrap the image in a solid frame.
 fn add_border(image: &RgbaImage, border: &BorderDeco) -> RgbaImage {
-    let w = border.width.clamp(1, MAX_BORDER_WIDTH);
+    let w = border.width.max(1);
     let (iw, ih) = (image.width(), image.height());
-    let ow = iw.saturating_add(w.saturating_mul(2));
-    let oh = ih.saturating_add(w.saturating_mul(2));
+    let ow = iw + w * 2;
+    let oh = ih + w * 2;
     let mut out = RgbaImage::from_pixel(ow, oh, Rgba(border.color));
     for y in 0..ih {
         for x in 0..iw {
@@ -231,17 +135,13 @@ fn add_border(image: &RgbaImage, border: &BorderDeco) -> RgbaImage {
 
 /// Drop a soft shadow behind the image on a transparent, expanded canvas.
 fn add_shadow(image: &RgbaImage, shadow: &ShadowDeco) -> RgbaImage {
-    let r = shadow.blur.clamp(1, MAX_SHADOW_BLUR);
-    // Clamp BEFORE `.abs()`: i32::MIN.abs() panics in debug and stays negative
-    // in release, which would corrupt every offset calculation below.
-    let ox = shadow.offset_x.clamp(-MAX_SHADOW_OFFSET, MAX_SHADOW_OFFSET);
-    let oy = shadow.offset_y.clamp(-MAX_SHADOW_OFFSET, MAX_SHADOW_OFFSET);
+    let r = shadow.blur.max(1);
     // Three box passes reach `r * 3` pixels, so the silhouette mask needs that
     // much transparent padding for the falloff to actually happen. Blurring a
     // mask that touches the array edge would clamp and stay fully opaque.
-    let spread = r.saturating_mul(3) as i32;
+    let spread = (r * 3) as i32;
     let (iw, ih) = (image.width() as i32, image.height() as i32);
-    let pad = spread + ox.abs().max(oy.abs()) + 2;
+    let pad = spread + shadow.offset_x.abs().max(shadow.offset_y.abs()) + 2;
     let ow = (iw + pad * 2) as u32;
     let oh = (ih + pad * 2) as u32;
 
@@ -252,7 +152,8 @@ fn add_shadow(image: &RgbaImage, shadow: &ShadowDeco) -> RgbaImage {
     for y in 0..ih {
         for x in 0..iw {
             let a = image.get_pixel(x as u32, y as u32).0[3] as f32 / 255.0;
-            alpha[((y + spread) * mw + (x + spread)) as usize] = a * shadow.opacity as f32 / 255.0;
+            alpha[((y + spread) * mw + (x + spread)) as usize] =
+                a * shadow.opacity as f32 / 255.0;
         }
     }
     // 2. Box-blur the alpha three times for a smooth, Gaussian-like falloff.
@@ -260,8 +161,8 @@ fn add_shadow(image: &RgbaImage, shadow: &ShadowDeco) -> RgbaImage {
 
     // 3. Composite shadow then content into the output canvas.
     let mut out = RgbaImage::new(ow, oh);
-    let mx = pad + ox - spread;
-    let my = pad + oy - spread;
+    let mx = pad + shadow.offset_x - spread;
+    let my = pad + shadow.offset_y - spread;
     for y in 0..mh {
         for x in 0..mw {
             let a = blurred[(y * mw + x) as usize];
@@ -392,114 +293,78 @@ fn stamp_layer(dst: &mut RgbaImage, layer: &RgbaImage, x: i32, y: i32) {
 
 /// Draw the watermark (image and/or text) onto `image` in place.
 fn apply_watermark(image: &mut RgbaImage, wm: &WatermarkDeco) {
-    if let Some(stamp) = WatermarkStamp::prepare(wm, image.width(), image.height()) {
-        stamp.stamp(image);
+    let (iw, ih) = (image.width() as i32, image.height() as i32);
+    let small = iw.min(ih) as f32;
+    let opacity = wm.opacity.clamp(0, 255) as f32 / 255.0;
+    if opacity <= 0.0 {
+        return;
     }
-}
 
-/// A watermark pre-rendered for one fixed canvas size.
-///
-/// The save path only stamps once, but the recorder stamps *every frame* of a
-/// video. Re-loading the image mark and re-rasterising the text 30×/s would be
-/// wasteful, so this type resolves the layers and their placements up front and
-/// then only blends cheap RGBA sprites onto each frame.
-pub struct WatermarkStamp {
-    /// (sprite, x, y) — one entry per placement; `Tile` expands into many.
-    placements: Vec<(RgbaImage, i32, i32)>,
-}
+    // Build the mark layers (image layer then text layer, both at full
+    // opacity) and stamp them according to the placement.
+    let mut layers: Vec<RgbaImage> = Vec::new();
+    if let Some(path) = &wm.image_path {
+        if let Ok(loaded) = image::open(path) {
+            let mut img = loaded.to_rgba8();
+            let target = (small * wm.image_scale.clamp(0.02, 1.0)).max(8.0) as u32;
+            let scale = target as f32 / img.width().max(1) as f32;
+            let nw = (img.width() as f32 * scale).max(1.0) as u32;
+            let nh = (img.height() as f32 * scale).max(1.0) as u32;
+            img = image::imageops::resize(&img, nw, nh, image::imageops::FilterType::Lanczos3);
+            layers.push(img);
+        }
+    }
+    if !wm.text.trim().is_empty() {
+        if let Some(text_layer) = render_text_layer(&wm.text, small * wm.text_scale.clamp(0.01, 0.5)) {
+            layers.push(text_layer);
+        }
+    }
+    if layers.is_empty() {
+        return;
+    }
 
-impl WatermarkStamp {
-    /// Build the stamp for a `w × h` canvas. Returns `None` when the mark has
-    /// neither text nor a readable image, or when its opacity is zero.
-    pub fn prepare(wm: &WatermarkDeco, w: u32, h: u32) -> Option<Self> {
-        let (iw, ih) = (w as i32, h as i32);
-        if iw <= 0 || ih <= 0 {
-            return None;
+    for layer in &layers {
+        let (lw, lh) = (layer.width() as i32, layer.height() as i32);
+        // Apply global opacity by scaling each layer's alpha.
+        let mut layer = layer.clone();
+        for p in layer.pixels_mut() {
+            p.0[3] = (p.0[3] as f32 * opacity) as u8;
         }
-        let small = iw.min(ih) as f32;
-        let opacity = wm.opacity.clamp(0, 255) as f32 / 255.0;
-        if opacity <= 0.0 {
-            return None;
-        }
-
-        // Build the mark layers (image layer then text layer, both at full
-        // opacity) and stamp them according to the placement.
-        let mut layers: Vec<RgbaImage> = Vec::new();
-        if let Some(path) = &wm.image_path {
-            if let Ok(loaded) = image::open(path) {
-                let mut img = loaded.to_rgba8();
-                let target = (small * wm.image_scale.clamp(0.02, 1.0)).max(8.0) as u32;
-                let scale = target as f32 / img.width().max(1) as f32;
-                let nw = (img.width() as f32 * scale).max(1.0) as u32;
-                let nh = (img.height() as f32 * scale).max(1.0) as u32;
-                img = image::imageops::resize(&img, nw, nh, image::imageops::FilterType::Lanczos3);
-                layers.push(img);
-            }
-        }
-        if !wm.text.trim().is_empty() {
-            if let Some(text_layer) =
-                render_text_layer(&wm.text, small * wm.text_scale.clamp(0.01, 0.5))
-            {
-                layers.push(text_layer);
-            }
-        }
-        if layers.is_empty() {
-            return None;
-        }
-
-        let mut placements: Vec<(RgbaImage, i32, i32)> = Vec::new();
-        for mut layer in layers {
-            // Apply global opacity by scaling each layer's alpha.
-            for p in layer.pixels_mut() {
-                p.0[3] = (p.0[3] as f32 * opacity) as u8;
-            }
-            let (lw, lh) = (layer.width() as i32, layer.height() as i32);
-            match wm.position {
-                WatermarkPos::Tile => {
-                    let gap = (lw as f32 * 0.6).max(8.0) as i32;
-                    let step_x = lw + gap;
-                    let step_y = lh + gap;
-                    let mut y = 0;
-                    while y < ih {
-                        let mut x = 0;
-                        while x < iw {
-                            placements.push((layer.clone(), x, y));
-                            x += step_x;
-                        }
-                        y += step_y;
+        match wm.position {
+            WatermarkPos::Tile => {
+                let gap = (lw as f32 * 0.6).max(8.0) as i32;
+                let step_x = lw + gap;
+                let step_y = lh + gap;
+                let mut y = 0;
+                while y < ih {
+                    let mut x = 0;
+                    while x < iw {
+                        stamp_layer(image, &layer, x, y);
+                        x += step_x;
                     }
-                }
-                WatermarkPos::Center => {
-                    placements.push((layer, (iw - lw) / 2, (ih - lh) / 2));
-                }
-                WatermarkPos::TopLeft => {
-                    placements.push((layer, wm.margin as i32, wm.margin as i32));
-                }
-                WatermarkPos::TopRight => {
-                    placements.push((layer, iw - lw - wm.margin as i32, wm.margin as i32));
-                }
-                WatermarkPos::BottomLeft => {
-                    placements.push((layer, wm.margin as i32, ih - lh - wm.margin as i32));
-                }
-                WatermarkPos::BottomRight => {
-                    placements.push((
-                        layer,
-                        iw - lw - wm.margin as i32,
-                        ih - lh - wm.margin as i32,
-                    ));
+                    y += step_y;
                 }
             }
-        }
-        if placements.is_empty() {
-            return None;
-        }
-        Some(Self { placements })
-    }
-
-    /// Blend every prepared placement onto `image` in place.
-    pub fn stamp(&self, image: &mut RgbaImage) {
-        for (layer, x, y) in &self.placements {
-            stamp_layer(image, layer, *x, *y);
+            WatermarkPos::Center => {
+                stamp_layer(image, &layer, (iw - lw) / 2, (ih - lh) / 2);
+            }
+            WatermarkPos::TopLeft => {
+                stamp_layer(image, &layer, wm.margin as i32, wm.margin as i32);
+            }
+            WatermarkPos::TopRight => {
+                stamp_layer(image, &layer, iw - lw - wm.margin as i32, wm.margin as i32);
+            }
+            WatermarkPos::BottomLeft => {
+                stamp_layer(image, &layer, wm.margin as i32, ih - lh - wm.margin as i32);
+            }
+            WatermarkPos::BottomRight => {
+                stamp_layer(
+                    image,
+                    &layer,
+                    iw - lw - wm.margin as i32,
+                    ih - lh - wm.margin as i32,
+                );
+            }
         }
     }
 }
@@ -561,49 +426,6 @@ mod tests {
         let out = decorate_image(&img, &Decorations::default());
         assert_eq!(out.dimensions(), (10, 10));
         assert_eq!(out.get_pixel(0, 0), &Rgba([1, 2, 3, 255]));
-    }
-
-    #[test]
-    fn hostile_config_values_are_clamped_instead_of_crashing() {
-        // A hand-edited config.json can contain values the sliders never
-        // produce. They must not overflow dimensions or panic on i32::MIN.abs().
-        let img = RgbaImage::from_pixel(8, 6, Rgba([9, 9, 9, 255]));
-        let deco = Decorations {
-            border: Some(BorderDeco {
-                width: u32::MAX,
-                color: [255, 0, 0, 255],
-            }),
-            shadow: Some(ShadowDeco {
-                blur: u32::MAX,
-                offset_x: i32::MIN,
-                offset_y: i32::MAX,
-                color: [0, 0, 0],
-                opacity: 120,
-            }),
-            ..Default::default()
-        };
-        let out = decorate_image(&img, &deco);
-        // Bounded: 8 + 2*256 border, then shadow padding of 3*256*2 + 2*512 + 4.
-        assert!(
-            out.width() < 5000 && out.height() < 5000,
-            "{:?}",
-            out.dimensions()
-        );
-        assert!(out.width() > img.width() && out.height() > img.height());
-    }
-
-    #[test]
-    fn zero_border_width_still_draws_a_frame() {
-        let img = RgbaImage::from_pixel(8, 6, Rgba([9, 9, 9, 255]));
-        let deco = Decorations {
-            border: Some(BorderDeco {
-                width: 0,
-                color: [255, 0, 0, 255],
-            }),
-            ..Default::default()
-        };
-        let out = decorate_image(&img, &deco);
-        assert_eq!(out.dimensions(), (10, 8), "clamp(1, ..) keeps a 1px frame");
     }
 
     #[test]
@@ -696,31 +518,5 @@ mod tests {
             }
         }
         assert!(changed, "watermark should alter some pixels");
-    }
-
-    #[test]
-    fn rounded_corners_clear_outside_radius() {
-        // A solid square with a large radius must leave the four extreme
-        // corners fully transparent while keeping the centre opaque.
-        let img = RgbaImage::from_pixel(100, 100, Rgba([20, 20, 20, 255]));
-        let deco = Decorations {
-            rounded: Some(30),
-            ..Default::default()
-        };
-        let out = decorate_image(&img, &deco);
-        assert_eq!(out.get_pixel(0, 0).0[3], 0, "corner should be transparent");
-        assert_eq!(out.get_pixel(50, 50).0[3], 255, "centre should stay opaque");
-    }
-
-    #[test]
-    fn rounded_off_is_identity() {
-        let img = RgbaImage::from_pixel(50, 50, Rgba([1, 2, 3, 255]));
-        let deco = Decorations {
-            rounded: None,
-            ..Default::default()
-        };
-        let out = decorate_image(&img, &deco);
-        assert_eq!(out.dimensions(), (50, 50));
-        assert_eq!(out.get_pixel(0, 0).0[3], 255);
     }
 }

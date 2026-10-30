@@ -82,47 +82,24 @@ fn acquire_windows() -> Option<Guard> {
 }
 
 #[cfg(windows)]
-use windows::Win32::Foundation::{HWND, LPARAM};
-#[cfg(windows)]
-use windows::core::BOOL;
-
-#[cfg(windows)]
 fn raise_existing_windows() -> bool {
+    use windows::Win32::Foundation::HWND;
     use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
     use windows::Win32::UI::WindowsAndMessaging::{
-        BringWindowToTop, EnumWindows, GetWindowThreadProcessId, SW_RESTORE, SetForegroundWindow,
+        BringWindowToTop, FindWindowW, GetWindowThreadProcessId, SW_RESTORE, SetForegroundWindow,
         ShowWindow,
     };
+    use windows::core::HSTRING;
 
-    // Locate the running instance's main window. A bare `FindWindowW(None,
-    // "PinSight")` only matches on the exact title, so it misses the window when
-    // its title changes (e.g. while a capture is active) and can grab an
-    // unrelated app that happens to share the name. We enumerate every
-    // top-level window instead and keep the one owned by our own executable
-    // that still carries the "PinSight" title — robust against both failure
-    // modes. The single-instance mutex already guarantees there is at most one
-    // such process, so the first match is the one we want.
-    let my_exe = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_lowercase()))
-        .unwrap_or_default();
-
-    let mut ctx = FindCtx { hwnd: None, my_exe };
-    unsafe {
-        let _ = EnumWindows(
-            Some(enum_find_window),
-            LPARAM(&mut ctx as *mut FindCtx as isize),
-        );
-    }
-
-    let hwnd = match ctx.hwnd {
-        Some(h) => h,
-        None => return false,
+    // The main viewport is titled "PinSight" (see main.rs); the class is
+    // winit's default, so match on the title alone.
+    let title = HSTRING::from("PinSight");
+    let Ok(hwnd) = (unsafe { FindWindowW(None, &title) }) else {
+        return false;
     };
     if hwnd == HWND::default() {
         return false;
     }
-
     unsafe {
         let _ = ShowWindow(hwnd, SW_RESTORE);
         // Windows only lets the foreground process steal focus; attaching to
@@ -136,103 +113,6 @@ fn raise_existing_windows() -> bool {
             let _ = AttachThreadInput(mine, target, false);
         }
         ok
-    }
-}
-
-#[cfg(windows)]
-struct FindCtx {
-    hwnd: Option<HWND>,
-    my_exe: String,
-}
-
-#[cfg(windows)]
-unsafe extern "system" fn enum_find_window(hwnd: HWND, lparam: LPARAM) -> BOOL {
-    use windows::Win32::System::Threading::GetCurrentProcessId;
-    use windows::Win32::UI::WindowsAndMessaging::{
-        GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible,
-    };
-
-    unsafe {
-        let ctx = &mut *(lparam.0 as *mut FindCtx);
-
-        // Only top-level, visible windows can be the main viewport.
-        if !IsWindowVisible(hwnd).as_bool() {
-            return BOOL::from(true);
-        }
-
-        // The window must belong to another process running our own executable —
-        // this is the second launch, so the instance we want is a sibling process,
-        // not this one (which is about to exit). This is what rules out unrelated
-        // apps that happen to be titled "PinSight".
-        let mut pid: u32 = 0;
-        GetWindowThreadProcessId(hwnd, Some(&mut pid as *mut u32));
-        if pid == 0 {
-            return BOOL::from(true);
-        }
-        // Never match this very process: the second launch owns a window too,
-        // and EnumWindows visits windows in unspecified order, so without this
-        // we could raise ourselves instead of the already-running instance and
-        // then exit silently.
-        if pid == GetCurrentProcessId() {
-            return BOOL::from(true);
-        }
-        let owner = match process_image_name(pid) {
-            Some(name) => name,
-            None => return BOOL::from(true),
-        };
-        if !owner.eq_ignore_ascii_case(&ctx.my_exe) {
-            return BOOL::from(true);
-        }
-
-        // Finally confirm it still shows the PinSight title.
-        let len = GetWindowTextLengthW(hwnd);
-        if len <= 0 {
-            return BOOL::from(true);
-        }
-        let mut buf = vec![0u16; (len + 1) as usize];
-        let written = GetWindowTextW(hwnd, &mut buf);
-        if written <= 0 {
-            return BOOL::from(true);
-        }
-        let title = String::from_utf16_lossy(&buf[..written as usize]);
-        if !title.to_lowercase().contains("pinsight") {
-            return BOOL::from(true);
-        }
-
-        if ctx.hwnd.is_none() {
-            ctx.hwnd = Some(hwnd);
-        }
-        BOOL::from(true)
-    }
-}
-
-#[cfg(windows)]
-fn process_image_name(pid: u32) -> Option<String> {
-    use windows::Win32::Foundation::CloseHandle;
-    use windows::Win32::System::Threading::{
-        OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_INFORMATION, QueryFullProcessImageNameW,
-    };
-    use windows::core::PWSTR;
-
-    unsafe {
-        let handle = OpenProcess(PROCESS_QUERY_INFORMATION, false, pid).ok()?;
-        let mut size: u32 = 1024;
-        let mut buf = vec![0u16; size as usize];
-        let ok = QueryFullProcessImageNameW(
-            handle,
-            PROCESS_NAME_WIN32,
-            PWSTR::from_raw(buf.as_mut_ptr()),
-            &mut size,
-        )
-        .is_ok();
-        let _ = CloseHandle(handle);
-        if !ok {
-            return None;
-        }
-        let path = String::from_utf16_lossy(&buf[..size as usize]);
-        std::path::Path::new(&path)
-            .file_name()
-            .map(|n| n.to_string_lossy().to_lowercase())
     }
 }
 
@@ -264,11 +144,7 @@ fn acquire_lock_file() -> Option<Guard> {
             .open(&path)
         {
             Ok(mut file) => {
-                // Include a boot-relative start token so a recycled PID
-                // cannot be mistaken for the original owner. On Linux the
-                // field is the process start time (stable, per-process).
-                let token = process_start_token();
-                let _ = file.write_all(format!("{} {}\n", std::process::id(), token).as_bytes());
+                let _ = file.write_all(std::process::id().to_string().as_bytes());
                 return Some(Guard {
                     _file: Some(file),
                     _path: path,
@@ -281,10 +157,8 @@ fn acquire_lock_file() -> Option<Guard> {
                 if let Ok(mut file) = std::fs::File::open(&path) {
                     let _ = file.read_to_string(&mut text);
                 }
-                let mut fields = text.split_whitespace();
-                let pid: u32 = fields.next().and_then(|s| s.parse().ok()).unwrap_or(0);
-                let stored_token = fields.next().unwrap_or("").to_string();
-                let alive = pid != 0 && pid_alive(pid) && same_process(pid, &stored_token);
+                let pid: u32 = text.trim().parse().unwrap_or(0);
+                let alive = pid != 0 && pid_alive(pid);
                 if !alive {
                     let _ = std::fs::remove_file(&path);
                     if attempt == 0 {
@@ -308,75 +182,12 @@ fn acquire_lock_file() -> Option<Guard> {
 }
 
 #[cfg(not(windows))]
-fn process_start_token() -> String {
-    // Linux: field 22 of /proc/PID/stat is the start time in clock ticks.
-    // macOS has no equivalent without extra syscalls; an empty token there
-    // simply disables the extra check.
-    #[cfg(target_os = "linux")]
-    {
-        if let Ok(stat) = std::fs::read_to_string(format!("/proc/{}/stat", std::process::id())) {
-            // The comm field may contain spaces/parens, so use the last ')'.
-            if let Some(end) = stat.rfind(')') {
-                let fields: Vec<&str> = stat[end + 1..].split_whitespace().collect();
-                // After ')' the first field is state (index 0), starttime is 19.
-                if let Some(t) = fields.get(19) {
-                    return (*t).to_string();
-                }
-            }
-        }
-    }
-    String::new()
-}
-
-#[cfg(not(windows))]
-fn same_process(pid: u32, stored: &str) -> bool {
-    if stored.is_empty() {
-        return true;
-    }
-    #[cfg(target_os = "linux")]
-    {
-        if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) {
-            if let Some(end) = stat.rfind(')') {
-                let fields: Vec<&str> = stat[end + 1..].split_whitespace().collect();
-                return fields.get(19).map(|t| *t == stored).unwrap_or(false);
-            }
-        }
-        false
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = pid;
-        true
-    }
-}
-
-#[cfg(not(windows))]
 fn pid_alive(pid: u32) -> bool {
-    // `kill(pid, 0)` is the portable liveness probe: no signal is sent.
-    // Return 0 means alive; -1 needs the errno to disambiguate ESRCH (the
-    // process is gone → stale lock) from EPERM (exists but owned by another
-    // user → still alive). Treating every -1 as alive made a lock left by a
-    // crashed instance permanent, so the app could never start again.
+    // `kill(pid, 0)` is the portable liveness probe: no signal is sent, but a
+    // dead PID reports ESRCH. Permission errors mean the process exists but
+    // belongs to someone else — still "alive" for our purposes.
     let r = unsafe { libc_kill(pid as i32, 0) };
-    let errno = if r == -1 {
-        std::io::Error::last_os_error().raw_os_error()
-    } else {
-        None
-    };
-    kill_probe_alive(r, errno)
-}
-
-/// Pure decision logic for the `kill(pid, 0)` liveness probe, split out so the
-/// ESRCH-vs-EPERM distinction can be unit-tested without touching real PIDs.
-#[cfg(not(windows))]
-fn kill_probe_alive(result: i32, errno: Option<i32>) -> bool {
-    const ESRCH: i32 = 3; // POSIX "No such process" — identical on Linux & macOS.
-    if result == 0 {
-        return true;
-    }
-    // Any non-ESRCH failure (EPERM, EINVAL, ...) means we cannot prove the
-    // process is gone, so keep the lock rather than risk two live instances.
-    errno != Some(ESRCH)
+    r == 0 || r == -1
 }
 
 #[cfg(not(windows))]
@@ -409,12 +220,7 @@ impl Drop for Guard {
             return;
         }
         if let Ok(text) = std::fs::read_to_string(&self._path) {
-            if text
-                .split_whitespace()
-                .next()
-                .and_then(|s| s.parse::<u32>().ok())
-                == Some(std::process::id())
-            {
+            if text.trim() == std::process::id().to_string() {
                 let _ = std::fs::remove_file(&self._path);
             }
         }
@@ -424,20 +230,6 @@ impl Drop for Guard {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[cfg(not(windows))]
-    #[test]
-    fn kill_probe_distinguishes_dead_from_alive() {
-        // kill() == 0: definitely alive.
-        assert!(kill_probe_alive(0, None));
-        // kill() == -1 + ESRCH(3): process gone → stale lock must be cleared.
-        assert!(!kill_probe_alive(-1, Some(3)));
-        // kill() == -1 + EPERM(1): alive in another user's session → keep lock.
-        assert!(kill_probe_alive(-1, Some(1)));
-        // Unknown errno: cannot prove death → stay conservative (keep lock).
-        assert!(kill_probe_alive(-1, None));
-        assert!(kill_probe_alive(-1, Some(22)));
-    }
 
     #[test]
     fn second_acquire_is_refused() {
