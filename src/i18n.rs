@@ -295,7 +295,6 @@ strings! {
     act_long_desc { en: "For pages that do not fit one screen", zh: "一屏装不下的长页面", tw: "一屏裝不下的長頁面", ja: "1 画面に収まらない長いページ", ko: "한 화면에 담기지 않는 긴 페이지", fr: "Pour les pages qui dépassent un écran", de: "Für Seiten, die nicht auf einen Bildschirm passen" }
     act_record_title { en: "Record area", zh: "区域录屏", tw: "區域錄影", ja: "範囲を録画", ko: "영역 녹화", fr: "Enregistrer une zone", de: "Bereich aufzeichnen" }
     act_record_desc { en: "Record the action as MP4 or GIF", zh: "把操作过程录成 MP4 或 GIF", tw: "把操作過程錄成 MP4 或 GIF", ja: "操作を MP4 / GIF として録画", ko: "동작을 MP4 또는 GIF로 녹화", fr: "Enregistrer l'action en MP4 ou GIF", de: "Den Ablauf als MP4 oder GIF aufzeichnen" }
-    act_save_title { en: "Save last", zh: "保存最近截图", tw: "儲存最近截圖", ja: "直前の撮影を保存", ko: "최근 캡처 저장", fr: "Enregistrer la dernière", de: "Letzte Aufnahme sichern" }
     recent_title { en: "Last capture", zh: "最近截图", tw: "最近截圖", ja: "直前の撮影", ko: "최근 캡처", fr: "Dernière capture", de: "Letzte Aufnahme" }
     recent_empty { en: "No capture yet. Press your area shortcut, then copy, pin, OCR or share.", zh: "还没有截图。按区域截图快捷键开始，然后复制、贴图、OCR 或分享。", tw: "還沒有截圖。按區域截圖快速鍵開始，然後複製、釘選、OCR 或分享。", ja: "まだ撮影がありません。ショートカットで撮影して、コピー・OCR・共有へ。", ko: "아직 캡처가 없습니다. 단축키로 캡처한 뒤 복사, 고정, OCR, 공유하세요.", fr: "Aucune capture. Utilisez le raccourci, puis copiez, épinglez, OCR ou partagez.", de: "Noch keine Aufnahme. Shortcut drücken, dann kopieren, anheften, OCR oder teilen." }
     home_group_start { en: "Start", zh: "开始", tw: "開始", ja: "開始", ko: "시작", fr: "Démarrer", de: "Starten" }
