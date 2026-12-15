@@ -2402,6 +2402,42 @@ impl PinSightApp {
         }
     }
 
+    fn upload_last(&mut self) {
+        if self.upload_rx.is_some() {
+            self.toast(self.tr.tr.uploading, false);
+            return;
+        }
+        let Some(image) = self.last_image.clone() else {
+            self.toast(self.tr.tr.nothing_to_save, true);
+            return;
+        };
+        let mut upload_cfg = self.config.upload.clone();
+        if upload_cfg.backend == crate::config::UploadBackend::Local
+            && upload_cfg.local.folder.as_os_str().is_empty()
+        {
+            upload_cfg.local.folder = self.config.save_dir.join("uploaded");
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let result = crate::upload::upload_image(&image, &upload_cfg)
+                .map_err(|e| e.to_string());
+            let _ = tx.send(result);
+        });
+        self.upload_rx = Some(rx);
+        self.toast(self.tr.tr.uploading, false);
+    }
+
+    fn copy_last(&mut self) {
+        let Some(image) = self.last_image.clone() else {
+            self.toast(self.tr.tr.nothing_to_save, true);
+            return;
+        };
+        match crate::clipboard::copy_image(&image) {
+            Ok(()) => self.toast(self.tr.tr.copied, false),
+            Err(err) => self.toast(format!("{}: {err}", self.tr.tr.copy_failed), true),
+        }
+    }
+
     /// Remember a capture in the rolling history.
     ///
     /// The history is capped so a long session cannot grow the resident set
@@ -5315,12 +5351,16 @@ impl PinSightApp {
         }
 
         ui.horizontal(|ui| {
-            if ui::primary_button(ui, p, t.act_window_title).clicked() {
+            if ui::primary_button(ui, p, t.act_area_title).clicked() {
+                self.begin_area(Intent::Copy, &ctx);
+            }
+            ui.add_space(8.0);
+            if ui::button(ui, p, t.act_window_title).clicked() {
                 self.window_picker = Some(capture::list_windows());
             }
             ui.add_space(6.0);
             ui.label(
-                egui::RichText::new(t.act_window_desc)
+                egui::RichText::new(t.act_area_desc)
                     .size(12.0)
                     .color(p.text_weak),
             );
@@ -5521,10 +5561,19 @@ impl PinSightApp {
                                 if let Some(path) = self.last_saved.clone() {
                                     crate::update::reveal(&path);
                                 } else {
-                                    let _ = std::process::Command::new("explorer")
-                                        .arg(&self.config.save_dir)
-                                        .spawn();
-                                    #[cfg(not(windows))]
+                                    #[cfg(windows)]
+                                    {
+                                        let _ = std::process::Command::new("explorer")
+                                            .arg(&self.config.save_dir)
+                                            .spawn();
+                                    }
+                                    #[cfg(target_os = "macos")]
+                                    {
+                                        let _ = std::process::Command::new("open")
+                                            .arg(&self.config.save_dir)
+                                            .spawn();
+                                    }
+                                    #[cfg(all(unix, not(target_os = "macos")))]
                                     {
                                         let _ = std::process::Command::new("xdg-open")
                                             .arg(&self.config.save_dir)
@@ -5532,14 +5581,14 @@ impl PinSightApp {
                                     }
                                 }
                             }
+                            if ui::link_button(ui, p, Icon::Globe, t.ov_upload).clicked() {
+                                self.upload_last();
+                            }
                             if ui::link_button(ui, p, Icon::Save, t.act_save_title).clicked() {
                                 self.save_last();
                             }
                             if ui::link_button(ui, p, Icon::Copy, t.ov_copy).clicked() {
-                                match crate::clipboard::copy_image(&image) {
-                                    Ok(()) => self.toast(self.tr.tr.copied, false),
-                                    Err(err) => self.toast(format!("{}: {err}", self.tr.tr.copy_failed), true),
-                                }
+                                self.copy_last();
                             }
                             if ui::link_button(ui, p, Icon::Pin, t.ov_pin).clicked() {
                                 let image = (*image).clone();
