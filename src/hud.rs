@@ -111,7 +111,11 @@ fn toast_line(ui: &mut egui::Ui, palette: &Palette, toast: Option<&str>) {
         return;
     }
     ui.add_space(6.0);
-    ui.label(RichText::new(text).size(11.5).color(palette.text_weak));
+    ui.label(
+        RichText::new(text)
+            .size(ui::scaled(ui, 11.5))
+            .color(palette.text_weak),
+    );
 }
 
 /// Compact pill width/height (recording, after the countdown).
@@ -298,14 +302,14 @@ fn draw_record_pill(
             ui.label(
                 RichText::new(snap.time.as_str())
                     .monospace()
-                    .size(15.0)
+                    .size(ui::scaled(ui, 15.0))
                     .color(palette.text),
             );
             if snap.limit > 0 {
                 ui.label(
                     RichText::new(format!("/ {}", crate::util::fmt_seconds(snap.limit)))
                         .monospace()
-                        .size(10.5)
+                        .size(ui::scaled(ui, 10.5))
                         .color(palette.text_weak),
                 );
             }
@@ -349,7 +353,7 @@ fn draw_record_pill(
         if !snap.toast.is_empty() {
             ui.label(
                 RichText::new(snap.toast.as_str())
-                    .size(10.5)
+                    .size(ui::scaled(ui, 10.5))
                     .color(palette.text_weak),
             );
         }
@@ -523,13 +527,13 @@ pub fn show_long(
                     );
                     ui.label(
                         RichText::new(tr.long_settings)
-                            .size(12.5)
+                            .size(ui::scaled(ui, 12.5))
                             .color(palette.text),
                     );
                     ui.label(
                         RichText::new(format!("{} {} · {} px", job.frames, tr.frames, job.height))
                             .monospace()
-                            .size(12.0)
+                            .size(ui::scaled(ui, 12.0))
                             .color(palette.text),
                     );
                     ui.add_space(4.0);
@@ -539,7 +543,7 @@ pub fn show_long(
                 });
                 ui.label(
                     RichText::new(tr.long_hud_hint)
-                        .size(10.5)
+                        .size(ui::scaled(ui, 10.5))
                         .color(palette.text_weak),
                 );
                 toast_line(ui, palette, toast);

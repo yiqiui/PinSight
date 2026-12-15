@@ -562,6 +562,20 @@ pub struct TranslatePrefs {
     pub endpoint: String,
 }
 
+impl TranslatePrefs {
+    /// Whether this configuration can actually translate. Google needs nothing;
+    /// DeepL needs a key; the custom provider needs an endpoint. The UI greys
+    /// the Translate action out when this is false instead of letting the user
+    /// click into an error.
+    pub fn is_configured(&self) -> bool {
+        match crate::translate::Provider::parse(&self.provider) {
+            crate::translate::Provider::Google => true,
+            crate::translate::Provider::DeepL => !self.key.trim().is_empty(),
+            crate::translate::Provider::Custom => !self.endpoint.trim().is_empty(),
+        }
+    }
+}
+
 impl Default for TranslatePrefs {
     fn default() -> Self {
         Self {
@@ -1641,6 +1655,36 @@ mod tests {
         assert!(!cfg.long_capture_horizontal);
         assert_eq!(cfg.translate.provider, "google");
         assert_eq!(cfg.translate.endpoint, "");
+        // M1 UI prefs ship in the example so a copy-paste config keeps the v2
+        // home layout on and the onboarding card visible.
+        assert!(cfg.ui_prefs.home_layout_v2);
+        assert!(!cfg.ui_prefs.onboarding_done);
+    }
+
+    #[test]
+    fn translate_is_configured_matches_each_provider() {
+        let mut prefs = TranslatePrefs::default();
+        assert!(prefs.is_configured(), "google needs no key");
+        prefs.provider = "deepl".into();
+        assert!(!prefs.is_configured(), "deepl without a key cannot run");
+        prefs.key = "abc:fx".into();
+        assert!(prefs.is_configured());
+        prefs.provider = "custom".into();
+        prefs.key.clear();
+        assert!(!prefs.is_configured(), "custom needs an endpoint");
+        prefs.endpoint = "https://translate.example.com/translate".into();
+        assert!(prefs.is_configured());
+    }
+
+    #[test]
+    fn config_without_ui_prefs_still_loads() {
+        // Older config.json files predate `ui_prefs`; the serde default must
+        // fill it in rather than failing the whole load.
+        let legacy = r#"{"image_quality": 80}"#;
+        let cfg: Config = serde_json::from_str(legacy).unwrap();
+        assert_eq!(cfg.image_quality, 80);
+        assert!(cfg.ui_prefs.home_layout_v2);
+        assert!(!cfg.ui_prefs.onboarding_done);
     }
 
     #[test]

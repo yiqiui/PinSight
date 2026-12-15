@@ -246,13 +246,13 @@ impl ColorPicker {
         ui.horizontal(|ui| {
             ui.label(
                 egui::RichText::new(t.color_pick_title)
-                    .size(14.0)
+                    .size(ui::scaled(ui, 14.0))
                     .strong()
                     .color(p.text),
             );
             ui.label(
                 egui::RichText::new(self.target.label(t))
-                    .size(11.5)
+                    .size(ui::scaled(ui, 11.5))
                     .color(p.text_weak),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -275,7 +275,7 @@ impl ColorPicker {
             ui.vertical(|ui| {
                 ui.label(
                     egui::RichText::new(t.color_basic)
-                        .size(11.5)
+                        .size(ui::scaled(ui, 11.5))
                         .color(p.text_weak),
                 );
                 ui.add_space(5.0);
@@ -304,7 +304,7 @@ impl ColorPicker {
             ui.vertical(|ui| {
                 ui.label(
                     egui::RichText::new(t.color_custom)
-                        .size(11.5)
+                        .size(ui::scaled(ui, 11.5))
                         .color(p.text_weak),
                 );
                 ui.add_space(5.0);
@@ -419,7 +419,7 @@ impl ColorPicker {
                 ui.horizontal(|ui| {
                     ui.label(
                         egui::RichText::new(t.color_html)
-                            .size(11.5)
+                            .size(ui::scaled(ui, 11.5))
                             .color(p.text_weak),
                     );
                     let response = ui.add(
@@ -688,7 +688,11 @@ impl ColorPicker {
         min: f32,
         max: f32,
     ) -> egui::Response {
-        ui.label(egui::RichText::new(label).size(11.5).color(p.text_weak));
+        ui.label(
+            egui::RichText::new(label)
+                .size(ui::scaled(ui, 11.5))
+                .color(p.text_weak),
+        );
         ui.add(
             egui::DragValue::new(value)
                 .range(min..=max)

@@ -229,6 +229,13 @@ fn set_macos(enabled: bool) -> bool {
 
 #[cfg(test)]
 mod tests {
+    // `desktop_exec` (Linux) and `xml_escape` (macOS) live in the parent
+    // module; the tests that pin their output need them in scope.
+    #[cfg(target_os = "linux")]
+    use super::desktop_exec;
+    #[cfg(target_os = "macos")]
+    use super::xml_escape;
+
     /// The desktop entry must stay a valid INI file: an unbalanced bracket or a
     /// missing `Exec` line silently disables the autostart entry.
     #[test]

@@ -101,6 +101,12 @@ objc2-vision = "0.3"
 [target.'cfg(target_os = "linux")'.dependencies]
 leptess = "0.14"
 x11rb = { version = "0.14.0", default-features = false }
+# Linux trays go through GTK (libappindicator); `tray-icon` builds its menu with
+# `gtk::Menu`, which panics with "GTK has not been initialized" unless the app
+# calls `gtk::init()` first. eframe/winit does not do it on X11/Wayland, so the
+# Linux build pulls gtk in directly and initialises it once before the tray is
+# created (see `tray_stub::ensure_gtk`).
+gtk = "0.18"
 
 # macOS / Linux system tray. Windows uses its own native Win32 implementation
 # in `tray.rs`; other platforms use tray-icon (NSStatusItem on macOS,
