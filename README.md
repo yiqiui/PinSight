@@ -368,7 +368,7 @@ Config file location:
 %APPDATA%\PinSight\config.json
 ```
 
-The full default config is [`config.example.json`](config.example.json) — 117 fields covering hotkeys, capture, pins, recording, upload, automation, translation and appearance; copy it as a starting point and trim what you don't need. A short excerpt:
+The full default config is [`config.example.json`](config.example.json) — 118 fields covering hotkeys, capture, pins, recording, upload, automation, translation, appearance and UI preferences; copy it as a starting point and trim what you don't need. A short excerpt:
 
 ```json
 {

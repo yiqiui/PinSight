@@ -408,7 +408,7 @@ MCP 的坐标使用**物理像素**。多显示器、混合缩放时，建议先
 %APPDATA%\PinSight\config.json
 ```
 
-完整默认配置见 [`config.example.json`](config.example.json)——共 117 个字段，覆盖热键、截图、贴图、录屏、上传、自动化、翻译与外观；
+完整默认配置见 [`config.example.json`](config.example.json)——共 118 个字段，覆盖热键、截图、贴图、录屏、上传、自动化、翻译、外观与界面偏好；
 可以整份拷走当作起点再裁剪。摘录片段：
 
 ```json

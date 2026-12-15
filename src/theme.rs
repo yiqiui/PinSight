@@ -52,35 +52,41 @@ impl Accent {
         }
     }
 
-    /// Same, for the light theme: a custom colour is darkened slightly so it
-    /// keeps enough contrast against a white card.
+    /// Same, for the light theme: a custom colour is darkened until accent
+    /// text on it clears WCAG AA (4.5:1) against a white card, so a bright
+    /// pick cannot silently wash out the UI.
     pub fn resolve_light(self, custom: [u8; 3]) -> egui::Color32 {
         match self {
             Self::Custom => {
-                let mix = |c: u8| ((c as f32 * 0.88) as u8).max(8);
-                egui::Color32::from_rgb(mix(custom[0]), mix(custom[1]), mix(custom[2]))
+                let mut rgb = custom;
+                for _ in 0..24 {
+                    let c = egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
+                    if contrast_ratio(c, egui::Color32::WHITE) >= AA_TEXT {
+                        break;
+                    }
+                    let mix = |v: u8| ((v as f32 * 0.88) as u8).max(8);
+                    rgb = [mix(rgb[0]), mix(rgb[1]), mix(rgb[2])];
+                }
+                egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2])
             }
             other => other.light_color(),
         }
     }
 
-    /// Black or white, whichever reads better on top of the accent fill.
-    /// `dark` must match the theme, because the light theme uses the darker
-    /// `resolve_light()` fill — computing brightness from the dark-theme colour
-    /// picked white-on-light for emerald/amber/rose/cyan/violet, which was
-    /// effectively unreadable.
+    /// Black or white, whichever contrasts more with the accent fill. Computed
+    /// with the WCAG ratio (not a luma threshold) so bright dark-theme accents
+    /// and darkened light-theme fills both get a readable label.
     fn on_accent(self, custom: [u8; 3], dark: bool) -> egui::Color32 {
         let c = if dark {
             self.resolve(custom)
         } else {
             self.resolve_light(custom)
         };
-        let rgb = [c.r(), c.g(), c.b()];
-        let lum = 0.299 * rgb[0] as f32 + 0.587 * rgb[1] as f32 + 0.114 * rgb[2] as f32;
-        if lum > 150.0 {
-            egui::Color32::from_rgb(0x08, 0x0C, 0x12)
-        } else {
+        let ink = egui::Color32::from_rgb(0x08, 0x0C, 0x12);
+        if contrast_ratio(egui::Color32::WHITE, c) >= contrast_ratio(ink, c) {
             egui::Color32::WHITE
+        } else {
+            ink
         }
     }
 
@@ -97,17 +103,56 @@ impl Accent {
         }
     }
 
+    /// Light-theme fills: darker than the brand colours so accent text clears
+    /// WCAG AA (4.5:1) on white cards and on the `accent_soft` tint.
     fn light_color(self) -> egui::Color32 {
         match self {
             Self::Blue => egui::Color32::from_rgb(0x25, 0x63, 0xEB),
             Self::Violet => egui::Color32::from_rgb(0x7C, 0x3A, 0xED),
-            Self::Emerald => egui::Color32::from_rgb(0x05, 0x96, 0x69),
+            Self::Emerald => egui::Color32::from_rgb(0x04, 0x78, 0x57),
             Self::Amber => egui::Color32::from_rgb(0xB4, 0x53, 0x09),
-            Self::Rose => egui::Color32::from_rgb(0xE1, 0x1D, 0x48),
-            Self::Cyan => egui::Color32::from_rgb(0x08, 0x91, 0xA8),
+            Self::Rose => egui::Color32::from_rgb(0xCE, 0x17, 0x40),
+            Self::Cyan => egui::Color32::from_rgb(0x0E, 0x74, 0x90),
             Self::Custom => egui::Color32::from_rgb(0x25, 0x63, 0xEB),
         }
     }
+}
+
+/// Minimum WCAG 2.x contrast ratio for normal-size text.
+pub const AA_TEXT: f32 = 4.5;
+
+/// WCAG relative luminance of an opaque colour.
+pub fn relative_luminance(c: egui::Color32) -> f32 {
+    fn chan(v: u8) -> f32 {
+        let s = v as f32 / 255.0;
+        if s <= 0.04045 {
+            s / 12.92
+        } else {
+            ((s + 0.055) / 1.055).powf(2.4)
+        }
+    }
+    0.2126 * chan(c.r()) + 0.7152 * chan(c.g()) + 0.0722 * chan(c.b())
+}
+
+/// WCAG contrast ratio between two opaque colours (1.0 – 21.0).
+pub fn contrast_ratio(a: egui::Color32, b: egui::Color32) -> f32 {
+    let (la, lb) = (relative_luminance(a), relative_luminance(b));
+    let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
+#[allow(dead_code)] // used by the contrast tests; kept public for the same reason
+/// Composite a translucent colour over an opaque surface, the way the painter
+/// blends it, so contrast can be measured on the colour the eye actually sees.
+/// `Color32` stores premultiplied channels, so the foreground is added as-is.
+pub fn flatten(fg: egui::Color32, bg: egui::Color32) -> egui::Color32 {
+    let inv = 1.0 - fg.a() as f32 / 255.0;
+    let mix = |f: u8, b: u8| (f as f32 + b as f32 * inv).round().clamp(0.0, 255.0) as u8;
+    egui::Color32::from_rgb(
+        mix(fg.r(), bg.r()),
+        mix(fg.g(), bg.g()),
+        mix(fg.b(), bg.b()),
+    )
 }
 
 /// Resolved colours for one theme + accent combination.
@@ -166,11 +211,12 @@ impl Palette {
                 text: egui::Color32::from_rgb(0x14, 0x18, 0x21),
                 text_weak: egui::Color32::from_rgb(0x64, 0x6E, 0x7E),
                 accent: accent.resolve_light(custom),
-                accent_soft: with_alpha(accent.resolve_light(custom), 26),
+                // 20/255 keeps accent text on the tint above 4.5:1 against white.
+                accent_soft: with_alpha(accent.resolve_light(custom), 20),
                 on_accent: accent.on_accent(custom, false),
-                success: egui::Color32::from_rgb(0x0F, 0x9D, 0x62),
-                warn: egui::Color32::from_rgb(0xB4, 0x6B, 0x05),
-                danger: egui::Color32::from_rgb(0xD9, 0x3A, 0x3A),
+                success: egui::Color32::from_rgb(0x04, 0x78, 0x57),
+                warn: egui::Color32::from_rgb(0x8A, 0x4B, 0x04),
+                danger: egui::Color32::from_rgb(0xB4, 0x23, 0x18),
             },
         }
     }
@@ -410,6 +456,113 @@ mod tests {
                 accent,
                 delta
             );
+        }
+    }
+
+    const ACCENTS: [Accent; 6] = [
+        Accent::Blue,
+        Accent::Violet,
+        Accent::Emerald,
+        Accent::Amber,
+        Accent::Rose,
+        Accent::Cyan,
+    ];
+
+    #[test]
+    fn contrast_ratio_matches_wcag_reference() {
+        let white = egui::Color32::WHITE;
+        let black = egui::Color32::BLACK;
+        assert!((contrast_ratio(white, black) - 21.0).abs() < 0.01);
+        assert!((contrast_ratio(white, white) - 1.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn light_theme_text_clears_aa_on_every_surface() {
+        for accent in ACCENTS {
+            let p = Palette::for_theme(egui::Theme::Light, accent, [0x5B, 0x9D, 0xFF]);
+            let soft_on_card = flatten(p.accent_soft, p.card);
+            let soft_on_rail = flatten(p.accent_soft, p.rail);
+            for (name, surface) in [
+                ("card", p.card),
+                ("bg", p.bg),
+                ("accent_soft/card", soft_on_card),
+                ("accent_soft/rail", soft_on_rail),
+            ] {
+                let r = contrast_ratio(p.accent, surface);
+                assert!(
+                    r >= AA_TEXT,
+                    "light {:?} accent on {name}: {r:.2} < {AA_TEXT}",
+                    accent
+                );
+            }
+            let on = contrast_ratio(p.on_accent, p.accent);
+            assert!(
+                on >= AA_TEXT,
+                "light {:?} label on accent fill: {on:.2}",
+                accent
+            );
+        }
+        let p = Palette::for_theme(egui::Theme::Light, Accent::Blue, [0x5B, 0x9D, 0xFF]);
+        for (name, color) in [
+            ("success", p.success),
+            ("warn", p.warn),
+            ("danger", p.danger),
+            ("text_weak", p.text_weak),
+        ] {
+            for (surface_name, surface) in [("card", p.card), ("bg", p.bg)] {
+                let r = contrast_ratio(color, surface);
+                assert!(
+                    r >= AA_TEXT,
+                    "light {name} on {surface_name}: {r:.2} < {AA_TEXT}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn dark_theme_text_clears_aa() {
+        for accent in ACCENTS {
+            let p = Palette::for_theme(egui::Theme::Dark, accent, [0x5B, 0x9D, 0xFF]);
+            let soft_on_card = flatten(p.accent_soft, p.card);
+            for (name, surface) in [
+                ("card", p.card),
+                ("bg", p.bg),
+                ("accent_soft", soft_on_card),
+            ] {
+                let r = contrast_ratio(p.accent, surface);
+                assert!(
+                    r >= AA_TEXT,
+                    "dark {:?} accent on {name}: {r:.2} < {AA_TEXT}",
+                    accent
+                );
+            }
+            let on = contrast_ratio(p.on_accent, p.accent);
+            assert!(
+                on >= AA_TEXT,
+                "dark {:?} label on accent fill: {on:.2}",
+                accent
+            );
+        }
+        let p = Palette::for_theme(egui::Theme::Dark, Accent::Blue, [0x5B, 0x9D, 0xFF]);
+        for (name, color) in [
+            ("success", p.success),
+            ("warn", p.warn),
+            ("danger", p.danger),
+            ("text_weak", p.text_weak),
+        ] {
+            let r = contrast_ratio(color, p.card);
+            assert!(r >= AA_TEXT, "dark {name} on card: {r:.2} < {AA_TEXT}");
+        }
+    }
+
+    #[test]
+    fn custom_accent_is_darkened_until_it_clears_aa() {
+        // A neon pick would otherwise be unreadable on a white card.
+        for custom in [[0x7C, 0xFF, 0x00], [0xFF, 0xFF, 0x00], [0xFF, 0xFF, 0xFF]] {
+            let p = Palette::for_theme(egui::Theme::Light, Accent::Custom, custom);
+            let r = contrast_ratio(p.accent, p.card);
+            assert!(r >= AA_TEXT, "custom {custom:?} on card: {r:.2}");
+            assert!(contrast_ratio(p.on_accent, p.accent) >= AA_TEXT);
         }
     }
 }

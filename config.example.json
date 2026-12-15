@@ -256,5 +256,9 @@
     "target": "zh-CN",
     "key": "",
     "endpoint": ""
+  },
+  "ui_prefs": {
+    "onboarding_done": false,
+    "home_layout_v2": true
   }
 }

@@ -8,7 +8,7 @@ use image::RgbaImage;
 use crate::annotate::{self, ACCENT, Annotation, History, ImgRect, Tool};
 use crate::capture::MonitorInfo;
 use crate::i18n::Strings;
-use crate::theme::Palette;
+use crate::theme::{self, Palette};
 use crate::ui::{self, Icon};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -135,6 +135,9 @@ pub struct OverlayPrefs {
     pub translate_proxy: Option<String>,
     /// Directory the OCR panel's "export text" button writes `.txt` files to.
     pub ocr_export_dir: std::path::PathBuf,
+    /// Whether the upload action is configured. The pill still shows (so the
+    /// bar does not reshuffle) but is dimmed with a reason on hover.
+    pub upload_enabled: bool,
 }
 
 impl Default for OverlayPrefs {
@@ -155,6 +158,7 @@ impl Default for OverlayPrefs {
             magnifier_size: 15,
             color_format: crate::config::ColorFormat::Hex,
             translate: crate::config::TranslatePrefs::default(),
+            upload_enabled: true,
             translate_proxy: None,
             ocr_export_dir: std::path::PathBuf::new(),
         }
@@ -210,6 +214,11 @@ pub struct CaptureSession {
     ocr_rect: Option<ImgRect>,
     /// Whether the OCR results panel is open.
     ocr_open: bool,
+    /// Whether this machine has a usable OCR engine (probed once).
+    ocr_available: bool,
+    /// Translate was clicked before OCR settled: start translating the moment
+    /// the recognition lands, so one click still yields a translation.
+    pending_translate: bool,
     /// Live QR scan job: worker result channel, decoded payloads, the region it
     /// ran on, and whether the results panel is open.
     qr_rx: Option<std::sync::mpsc::Receiver<Result<Vec<String>, String>>>,
@@ -268,6 +277,8 @@ impl CaptureSession {
             ocr_exported: None,
             ocr_rect: None,
             ocr_open: false,
+            ocr_available: crate::ocr::available(),
+            pending_translate: false,
             qr_rx: None,
             qr_result: None,
             qr_rect: None,
@@ -1553,8 +1564,14 @@ impl CaptureSession {
                         // at wildly different sizes — visually noisy, with dead
                         // space in the middle. Groups now read left to right:
                         // tools | colours | stroke + history  /  hint | actions.
-                        const BAR_W: f32 = 720.0;
-                        ui.set_width(BAR_W);
+                        // 790 px is what the row needs at the 9 pt baseline
+                        // (30 px tool buttons, 24 px swatches); scale it with
+                        // the text so 16 pt never clips the action pills, but
+                        // never wider than the screen itself.
+                        let bar_w = (790.0 * (ui::body_size(ui) / 13.5).clamp(1.0, 1.45))
+                            .min(screen.width() - 24.0)
+                            .max(480.0);
+                        ui.set_width(bar_w);
 
                         // ---- row 1: editing tools --------------------------
                         ui.horizontal(|ui| {
@@ -1601,7 +1618,7 @@ impl CaptureSession {
                             .on_hover_text(t.ov_width);
                             ui.label(
                                 egui::RichText::new((self.width.round() as u8).to_string())
-                                    .size(11.0)
+                                    .size(ui::scaled(ui, 11.0))
                                     .color(p.text_weak),
                             );
 
@@ -1665,7 +1682,7 @@ impl CaptureSession {
                                     tool_label(self.tool, t),
                                     active_binding
                                 ))
-                                .size(11.0)
+                                .size(ui::scaled(ui, 11.0))
                                 .color(p.text_weak),
                             );
                             // right_to_left: the first button added lands on
@@ -1718,7 +1735,21 @@ impl CaptureSession {
                                         if pill_button(ui, &p, t.ov_cancel, None, false).clicked() {
                                             action = Some(OverlayAction::Cancel);
                                         }
-                                        if pill_button(ui, &p, t.ov_upload, None, false).clicked() {
+                                        if pill_button_enabled(
+                                            ui,
+                                            &p,
+                                            t.ov_upload,
+                                            None,
+                                            false,
+                                            self.prefs.upload_enabled,
+                                            if self.prefs.upload_enabled {
+                                                ""
+                                            } else {
+                                                t.dis_upload
+                                            },
+                                        )
+                                        .clicked()
+                                        {
                                             action = Some(OverlayAction::Upload);
                                         }
                                         if pill_button(ui, &p, t.ov_pin, Some(Icon::Pin), false)
@@ -1731,11 +1762,43 @@ impl CaptureSession {
                                         {
                                             action = Some(OverlayAction::Save);
                                         }
-                                        if pill_button(ui, &p, t.ov_ocr, Some(Icon::Ocr), false)
-                                            .on_hover_text(t.ov_ocr_hint)
-                                            .clicked()
+                                        // Understanding stays next to Copy:
+                                        // Enter still copies (90 % of cases),
+                                        // OCR is the one-click second path.
+                                        let ocr_ok = self.ocr_available;
+                                        if pill_button_enabled(
+                                            ui,
+                                            &p,
+                                            t.ov_ocr,
+                                            Some(Icon::Ocr),
+                                            false,
+                                            ocr_ok,
+                                            if ocr_ok { t.ov_ocr_hint } else { t.dis_ocr },
+                                        )
+                                        .clicked()
                                         {
                                             self.start_ocr();
+                                        }
+                                        let translate_ok =
+                                            ocr_ok && self.prefs.translate.is_configured();
+                                        if pill_button_enabled(
+                                            ui,
+                                            &p,
+                                            t.ov_translate,
+                                            Some(Icon::Type),
+                                            false,
+                                            translate_ok,
+                                            if translate_ok {
+                                                t.ov_translate_hint
+                                            } else if !ocr_ok {
+                                                t.dis_ocr
+                                            } else {
+                                                t.dis_translate
+                                            },
+                                        )
+                                        .clicked()
+                                        {
+                                            self.start_translate_flow();
                                         }
                                         if pill_button(ui, &p, t.ov_qr, Some(Icon::Qr), false)
                                             .on_hover_text(t.ov_qr_hint)
@@ -1834,6 +1897,19 @@ impl CaptureSession {
         ))
     }
 
+    /// Public entry point for "open this capture and immediately extract text":
+    /// the home Action Bar's OCR button lands here, so the panel is already
+    /// scanning when the editor opens instead of making the user click again.
+    pub fn request_ocr(&mut self) {
+        self.start_ocr();
+    }
+
+    /// Same, for "open this capture and translate it": runs OCR first and
+    /// chains the translation as soon as the recognition settles.
+    pub fn request_translate(&mut self) {
+        self.start_translate_flow();
+    }
+
     /// Kick off text recognition on the current selection (or the whole image
     /// when nothing is selected). The work runs on a worker thread so the GUI
     /// never blocks; [`CaptureSession::poll_ocr`] collects the result.
@@ -1912,18 +1988,43 @@ impl CaptureSession {
         };
         match rx.try_recv() {
             Ok(result) => {
+                let ok = result.is_ok();
                 self.ocr_words = Some(result);
                 // A fresh recognition resets the edit buffer and the export
                 // confirmation so the panel always reflects the newest text.
                 self.ocr_edit = None;
                 self.ocr_exported = None;
                 self.ocr_rx = None;
+                if self.pending_translate && ok {
+                    self.pending_translate = false;
+                    self.start_translate();
+                } else {
+                    self.pending_translate = false;
+                }
             }
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                 self.ocr_words = Some(Err("OCR thread crashed".to_string()));
                 self.ocr_rx = None;
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => {}
+        }
+    }
+
+    /// The toolbars' Translate action: run OCR first when there is no text
+    /// yet, so "extract and translate" is one click instead of a dead button.
+    /// When OCR is already settled this behaves exactly like `start_translate`.
+    fn start_translate_flow(&mut self) {
+        match self.ocr_words.as_ref() {
+            Some(Ok(_)) => self.start_translate(),
+            Some(Err(_)) => self.start_ocr(),
+            None => {
+                if self.ocr_rx.is_none() {
+                    self.start_ocr();
+                }
+                // The panel's Translate button picks the text up as soon as
+                // OCR settles; leaving the panel open is the visible feedback.
+                self.pending_translate = true;
+            }
         }
     }
 
@@ -2120,7 +2221,7 @@ impl CaptureSession {
                                             t.ov_ocr_exported,
                                             path.display()
                                         ))
-                                        .size(11.0)
+                                        .size(ui::scaled(ui, 11.0))
                                         .color(p.text_weak),
                                     );
                                 }
@@ -2365,7 +2466,8 @@ fn tool_binding(tool: Tool, keys: &crate::config::AppKeys) -> &str {
 
 fn vertical_separator(ui: &mut egui::Ui, p: &Palette) {
     ui.add_space(4.0);
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(1.0, 20.0), egui::Sense::hover());
+    let h = (ui::body_size(ui) * 1.5).max(20.0);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(1.0, h), egui::Sense::hover());
     ui.painter().rect_filled(rect, 0.5, p.stroke);
     ui.add_space(4.0);
 }
@@ -2377,10 +2479,17 @@ fn color_swatch(
     selected: bool,
     label: &str,
 ) -> bool {
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::click());
+    // 24 px target (the chip itself stays 18 px): 18 px is under the 24 px
+    // minimum for a reliable click, and on a dense bar the palette is where
+    // misclicks hurt most.
+    let (hit, response) = ui.allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::click());
+    let rect = egui::Rect::from_center_size(hit.center(), egui::vec2(18.0, 18.0));
     let response = response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(label);
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::accesskit::Role::RadioButton, true, selected, label)
+    });
     let c = annotate::color32(color);
     ui.painter().rect_filled(rect, 5.0, c);
     if selected {
@@ -2405,6 +2514,14 @@ fn color_swatch(
             egui::StrokeKind::Outside,
         );
     }
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            hit,
+            8.0,
+            egui::Stroke::new(1.5, p.accent),
+            egui::StrokeKind::Inside,
+        );
+    }
     response.clicked()
 }
 
@@ -2415,16 +2532,51 @@ fn pill_button(
     icon: Option<Icon>,
     primary: bool,
 ) -> egui::Response {
-    let font = egui::FontId::proportional(12.5);
+    pill_button_enabled(ui, p, label, icon, primary, true, "")
+}
+
+/// Pill button with an explicit enabled state: a disabled one dims, drops the
+/// pointing cursor and explains itself on hover.
+#[allow(clippy::too_many_arguments)]
+fn pill_button_enabled(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    label: &str,
+    icon: Option<Icon>,
+    primary: bool,
+    enabled: bool,
+    reason: &str,
+) -> egui::Response {
+    let font = egui::FontId::proportional(ui::scaled(ui, 12.5));
     let galley = ui
         .painter()
         .layout_no_wrap(label.to_owned(), font.clone(), egui::Color32::WHITE);
     let pad = 15.0;
     let icon_w = if icon.is_some() { 17.0 } else { 0.0 };
-    let size = egui::vec2(galley.size().x + pad * 2.0 + icon_w, 30.0);
-    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
-    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-    let hovered = response.hovered();
+    // 30 px is the baseline; at 16 pt the label needs the extra room.
+    let height = (galley.size().y + 14.0).max(30.0);
+    let size = egui::vec2(galley.size().x + pad * 2.0 + icon_w, height);
+    let (rect, response) = ui.allocate_exact_size(
+        size,
+        if enabled {
+            egui::Sense::click()
+        } else {
+            egui::Sense::hover()
+        },
+    );
+    let response = if enabled {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    };
+    let response = if reason.is_empty() {
+        response
+    } else {
+        response.on_hover_text(reason)
+    };
+    response
+        .widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, enabled, label));
+    let hovered = response.hovered() && enabled;
 
     // The floating chrome now follows the session theme, so secondary actions
     // use the theme card (light in light mode, dark in dark) with theme text and
@@ -2450,7 +2602,11 @@ fn pill_button(
         (
             if hovered { p.card_hover } else { p.card },
             egui::Stroke::new(1.0, p.stroke),
-            p.text,
+            if enabled {
+                p.text
+            } else {
+                theme::with_alpha(p.text_weak, 150)
+            },
         )
     };
     ui.painter().rect_filled(rect, 9.0, fill);

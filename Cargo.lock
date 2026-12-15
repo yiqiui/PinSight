@@ -3649,6 +3649,7 @@ dependencies = [
  "flate2",
  "gif",
  "global-hotkey",
+ "gtk",
  "hex",
  "image",
  "leptess",
