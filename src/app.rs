@@ -5360,7 +5360,7 @@ impl PinSightApp {
             }
             ui.add_space(6.0);
             ui.label(
-                egui::RichText::new(t.act_area_desc)
+                egui::RichText::new(t.act_window_desc)
                     .size(12.0)
                     .color(p.text_weak),
             );
