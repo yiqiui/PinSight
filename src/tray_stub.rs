@@ -97,6 +97,31 @@ fn populate(
     }
 }
 
+/// Linux: GTK must be initialised before `tray-icon` builds its menu —
+/// `muda` calls `gtk::Menu::new()` and that panics with "GTK has not been
+/// initialized" when nothing has done `gtk::init()` yet. eframe/winit on X11
+/// and Wayland never does, so the tray would crash the whole app on the very
+/// first frame. Idempotent and cheap after the first call.
+#[cfg(target_os = "linux")]
+fn ensure_gtk() -> bool {
+    use std::sync::OnceLock;
+    static OK: OnceLock<bool> = OnceLock::new();
+    *OK.get_or_init(|| {
+        if gtk::init().is_ok() {
+            true
+        } else {
+            tracing::warn!("gtk::init failed; system tray disabled on this session");
+            false
+        }
+    })
+}
+
+/// macOS has no init step; the NSStatusItem needs nothing.
+#[cfg(not(target_os = "linux"))]
+fn ensure_gtk() -> bool {
+    true
+}
+
 impl Tray {
     /// Install the icon. `custom` is an optional RGBA icon override; otherwise
     /// a simple embedded 32×32 PinSight mark is generated.
@@ -106,6 +131,10 @@ impl Tray {
         tip: String,
         custom: Option<(u32, u32, Vec<u8>)>,
     ) -> Option<Self> {
+        if !ensure_gtk() {
+            // No tray available: the app still runs, closing the window quits.
+            return None;
+        }
         if let Ok(mut slot) = TRAY_TX.lock() {
             *slot = Some(tx);
         }

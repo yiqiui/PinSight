@@ -33,7 +33,26 @@ use crate::theme::{self, Palette, ThemeMode};
 use crate::ui::{self, Icon};
 use crate::util;
 
-const TOAST_LIFETIME: Duration = Duration::from_secs(6);
+/// What the last-capture card should do on top of opening the editor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LastEdit {
+    Annotate,
+    Ocr,
+    Translate,
+}
+
+/// A success toast is a confirmation, an error toast is something to read, so
+/// they get different lifetimes instead of one shared 6 s.
+const TOAST_OK_LIFETIME: Duration = Duration::from_millis(2500);
+const TOAST_ERR_LIFETIME: Duration = Duration::from_secs(8);
+
+fn toast_lifetime(error: bool) -> Duration {
+    if error {
+        TOAST_ERR_LIFETIME
+    } else {
+        TOAST_OK_LIFETIME
+    }
+}
 
 /// Sub-pages of the Controls settings tab (mirrors Snipaste: global hotkeys,
 /// in-app hotkeys, mouse).
@@ -1468,6 +1487,7 @@ impl PinSightApp {
                                 translate: self.config.translate.clone(),
                                 translate_proxy: crate::update::proxy_url(&self.config),
                                 ocr_export_dir: self.config.save_dir.clone(),
+                                upload_enabled: self.config.upload.enabled,
                             };
                             self.capture = Some(session);
                         }
@@ -1675,6 +1695,7 @@ impl PinSightApp {
                                 translate: self.config.translate.clone(),
                                 translate_proxy: crate::update::proxy_url(&self.config),
                                 ocr_export_dir: self.config.save_dir.clone(),
+                                upload_enabled: self.config.upload.enabled,
                             };
                             // Skip the selection phase: the detected control rect
                             // is already the region, so the editor opens straight
@@ -2150,20 +2171,20 @@ impl PinSightApp {
         .show(ctx, |ui| {
             ui.set_max_width(460.0);
             if done {
-                ui.label(egui::RichText::new(t.cfg_move_done_body).size(12.5));
+                ui.label(egui::RichText::new(t.cfg_move_done_body).size(ui::scaled(ui, 12.5)));
             } else {
                 ui.label(
                     egui::RichText::new(
                         t.cfg_move_body.replace("{dir}", &dir.display().to_string()),
                     )
-                    .size(12.5),
+                    .size(ui::scaled(ui, 12.5)),
                 );
             }
             ui.add_space(6.0);
             ui.label(
                 egui::RichText::new(dir.display().to_string())
                     .monospace()
-                    .size(11.0)
+                    .size(ui::scaled(ui, 11.0))
                     .color(p.text_weak),
             );
             ui.add_space(10.0);
@@ -2411,6 +2432,13 @@ impl PinSightApp {
             self.toast(self.tr.tr.nothing_to_save, true);
             return;
         };
+        if !self.config.upload.enabled {
+            // Point at the switch instead of failing with a bare error.
+            self.toast(self.tr.tr.dis_upload, true);
+            self.page = Page::Settings;
+            self.config.settings_tab = config::SettingsTab::Output;
+            return;
+        }
         let mut upload_cfg = self.config.upload.clone();
         if upload_cfg.backend == crate::config::UploadBackend::Local
             && upload_cfg.local.folder.as_os_str().is_empty()
@@ -2419,8 +2447,8 @@ impl PinSightApp {
         }
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let result = crate::upload::upload_image(&image, &upload_cfg)
-                .map_err(|e| e.to_string());
+            let result =
+                crate::upload::upload_image(&image, &upload_cfg).map_err(|e| e.to_string());
             let _ = tx.send(result);
         });
         self.upload_rx = Some(rx);
@@ -4682,38 +4710,65 @@ impl PinSightApp {
             ui.painter().rect_filled(rect, 12.0, p.accent);
             ui::paint_icon(ui.painter(), rect.shrink(9.0), Icon::Crop, p.on_accent, 2.0);
             ui.add_space(16.0);
-            if ui::nav_button(ui, p, Icon::Crop, t.nav_capture, self.page == Page::Capture)
-                .clicked()
+            if ui::nav_button_with_tip(
+                ui,
+                p,
+                Icon::Crop,
+                t.nav_capture,
+                self.page == Page::Capture,
+                t.capture_title,
+            )
+            .clicked()
             {
                 self.page = Page::Capture;
             }
             ui.add_space(4.0);
-            if ui::nav_button(
+            if ui::nav_button_with_tip(
                 ui,
                 p,
                 Icon::Image,
                 t.nav_history,
                 self.page == Page::History,
+                t.history_title,
             )
             .clicked()
             {
                 self.page = Page::History;
             }
             ui.add_space(4.0);
-            if ui::nav_button(ui, p, Icon::Layers, t.nav_pins, self.page == Page::Pins).clicked() {
+            if ui::nav_button_with_tip(
+                ui,
+                p,
+                Icon::Layers,
+                t.nav_pins,
+                self.page == Page::Pins,
+                t.pins_title,
+            )
+            .clicked()
+            {
                 self.page = Page::Pins;
             }
             ui.add_space(4.0);
-            if ui::nav_button(ui, p, Icon::Film, t.nav_gif, self.page == Page::Gif).clicked() {
+            if ui::nav_button_with_tip(
+                ui,
+                p,
+                Icon::Film,
+                t.nav_gif,
+                self.page == Page::Gif,
+                t.gif_title,
+            )
+            .clicked()
+            {
                 self.page = Page::Gif;
             }
             ui.add_space(4.0);
-            if ui::nav_button(
+            if ui::nav_button_with_tip(
                 ui,
                 p,
                 Icon::Settings,
                 t.nav_settings,
                 self.page == Page::Settings,
+                t.settings_title,
             )
             .clicked()
             {
@@ -4725,7 +4780,7 @@ impl PinSightApp {
             ui.add_space(4.0);
             ui.label(
                 egui::RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
-                    .size(10.0)
+                    .size(ui::scaled(ui, 10.0))
                     .color(p.text_weak),
             );
             if self.mcp_handle.is_some() {
@@ -4739,9 +4794,18 @@ impl PinSightApp {
     fn page_header(&mut self, ui: &mut egui::Ui, p: &Palette, title: &str, subtitle: &str) {
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
-                ui.label(egui::RichText::new(title).size(22.0).strong().color(p.text));
+                ui.label(
+                    egui::RichText::new(title)
+                        .size(ui::scaled(ui, 22.0))
+                        .strong()
+                        .color(p.text),
+                );
                 ui.add_space(1.0);
-                ui.label(egui::RichText::new(subtitle).size(12.0).color(p.text_weak));
+                ui.label(
+                    egui::RichText::new(subtitle)
+                        .size(ui::scaled(ui, 12.0))
+                        .color(p.text_weak),
+                );
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let (text, color) = if self.mcp_handle.is_some() {
@@ -4789,7 +4853,11 @@ impl PinSightApp {
                     .hist_indexing
                     .replace("{done}", &done.to_string())
                     .replace("{total}", &files.len().to_string());
-                ui.label(egui::RichText::new(progress).size(11.0).color(p.text_weak));
+                ui.label(
+                    egui::RichText::new(progress)
+                        .size(ui::scaled(ui, 11.0))
+                        .color(p.text_weak),
+                );
             }
         });
         ui.add_space(6.0);
@@ -4868,7 +4936,7 @@ impl PinSightApp {
                 if armed {
                     ui.label(
                         egui::RichText::new(t.history_delete_confirm)
-                            .size(11.5)
+                            .size(ui::scaled(ui, 11.5))
                             .color(p.danger),
                     );
                 }
@@ -5317,6 +5385,7 @@ impl PinSightApp {
             translate: self.config.translate.clone(),
             translate_proxy: crate::update::proxy_url(&self.config),
             ocr_export_dir: self.config.save_dir.clone(),
+            upload_enabled: self.config.upload.enabled,
         };
         // Open straight onto the whole image — no extra selection step.
         session.selection = Some(crate::annotate::ImgRect::from_min_size(
@@ -5329,7 +5398,10 @@ impl PinSightApp {
     }
 
     /// Open the last capture in the overlay editor so user can annotate/OCR/translate/upload.
-    fn edit_last(&mut self, ctx: &egui::Context) {
+    /// Open the last capture in the editor, optionally kicking off OCR or
+    /// OCR→translate straight away (the Action Bar's "extract text" and
+    /// "translate" buttons: one click, no second click inside the editor).
+    fn edit_last_with(&mut self, ctx: &egui::Context, mode: LastEdit) {
         let Some(image) = self.last_image.clone() else {
             self.toast(self.tr.tr.nothing_to_save, true);
             return;
@@ -5343,14 +5415,29 @@ impl PinSightApp {
         let synthetic = crate::capture::MonitorInfo {
             id: u32::MAX,
             name: "last-edit".into(),
-            rect: crate::util::PhysRect { x: 0, y: 0, w: img.width(), h: img.height() },
+            rect: crate::util::PhysRect {
+                x: 0,
+                y: 0,
+                w: img.width(),
+                h: img.height(),
+            },
             scale: 1.0,
             primary: false,
         };
         let palette = match self.config.theme {
-            ThemeMode::Light => Palette::for_theme(egui::Theme::Light, self.config.accent, self.config.accent_custom),
-            ThemeMode::Dark => Palette::for_theme(egui::Theme::Dark, self.config.accent, self.config.accent_custom),
-            ThemeMode::System => Palette::for_theme(ctx.theme(), self.config.accent, self.config.accent_custom),
+            ThemeMode::Light => Palette::for_theme(
+                egui::Theme::Light,
+                self.config.accent,
+                self.config.accent_custom,
+            ),
+            ThemeMode::Dark => Palette::for_theme(
+                egui::Theme::Dark,
+                self.config.accent,
+                self.config.accent_custom,
+            ),
+            ThemeMode::System => {
+                Palette::for_theme(ctx.theme(), self.config.accent, self.config.accent_custom)
+            }
         };
         let mut session = CaptureSession::new(synthetic, img, Intent::Copy, self.tr.tr, palette);
         session.prefs = crate::overlay::OverlayPrefs {
@@ -5371,87 +5458,90 @@ impl PinSightApp {
             translate: self.config.translate.clone(),
             translate_proxy: crate::update::proxy_url(&self.config),
             ocr_export_dir: self.config.save_dir.clone(),
+            upload_enabled: self.config.upload.enabled,
         };
         session.selection = Some(crate::annotate::ImgRect::from_min_size(
-            0.0, 0.0, session.image.width() as f32, session.image.height() as f32,
+            0.0,
+            0.0,
+            session.image.width() as f32,
+            session.image.height() as f32,
         ));
+        match mode {
+            LastEdit::Annotate => {}
+            LastEdit::Ocr => session.request_ocr(),
+            LastEdit::Translate => session.request_translate(),
+        }
         self.capture = Some(session);
     }
 
+    /// Home page: one hero action (capture a region), grouped secondary tiles,
+    /// the last capture with the shared Action Bar, and the running-job card.
+    ///
+    /// Every action that existed before is still reachable — the rework only
+    /// changes what is loudest, not what is available.
     fn capture_page(&mut self, ui: &mut egui::Ui, p: &Palette) {
         let t = self.tr.tr;
         let ctx = ui.ctx().clone();
         self.page_header(ui, p, t.capture_title, t.capture_subtitle);
 
-        if self.config.ui_prefs.home_layout_v2 && !self.config.ui_prefs.onboarding_done {
-            ui::card(ui, p, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("新手 30 秒 / 30s quick start").strong().color(p.text));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button("知道了 / Got it").clicked() {
-                            self.config.ui_prefs.onboarding_done = true;
-                            let _ = self.config.save();
-                        }
-                    });
-                });
-                ui.add_space(4.0);
-                ui.label(egui::RichText::new(format!("1) 按 {} 截图  2) 标注/钉住  3) 复制、OCR 或分享。所有原有功能都在侧栏与热键中。", self.config.hotkeys.capture_area)).size(12.0).color(p.text_weak));
-            });
-            ui.add_space(10.0);
-        }
-
+        // Hotkey conflicts outrank everything: a shortcut that did not register
+        // means the product's main path is broken, so it belongs above the fold
+        // rather than in a 26 px status bar.
         if !self.hotkeys.failures.is_empty() {
             ui::card(ui, p, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new(format!("⚠ {}", t.hotkey_warning)).size(12.5).color(p.warn));
+                    ui.label(
+                        egui::RichText::new(format!("! {}", self.hotkey_failure_message()))
+                            .size(ui::scaled(ui, 12.5))
+                            .color(p.warn),
+                    );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button(t.nav_settings).clicked() {
+                        if ui.small_button(t.go_settings).clicked() {
                             self.page = Page::Settings;
                             self.config.settings_tab = config::SettingsTab::Controls;
                         }
                     });
                 });
             });
-            ui.add_space(8.0);
+            ui.add_space(10.0);
         }
 
-        ui.horizontal(|ui| {
-            if ui::primary_button(ui, p, t.act_area_title).clicked() {
-                self.begin_area(Intent::Copy, &ctx);
-            }
-            ui.add_space(8.0);
-            if ui::button(ui, p, t.act_window_title).clicked() {
-                self.window_picker = Some(capture::list_windows());
-            }
-            ui.add_space(6.0);
-            ui.label(
-                egui::RichText::new(t.act_window_desc)
-                    .size(12.0)
-                    .color(p.text_weak),
-            );
-        });
-        ui.add_space(10.0);
+        if self.config.ui_prefs.home_layout_v2 && !self.config.ui_prefs.onboarding_done {
+            self.onboarding_card(ui, p);
+            ui.add_space(10.0);
+        }
 
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 let hk = self.config.hotkeys.clone();
                 let recording = self.record_job.is_some();
-                let specs: [(Icon, &'static str, &'static str, String, bool, TileAction); 6] = [
-                    (
-                        Icon::Crop,
-                        t.act_area_title,
-                        t.act_area_desc,
-                        hk.capture_area.clone(),
-                        true,
-                        TileAction::CaptureArea,
-                    ),
+
+                // ---- hero: the one primary action ----------------------
+                if ui::hero_action(
+                    ui,
+                    p,
+                    Icon::Crop,
+                    t.act_area_title,
+                    t.act_area_desc,
+                    &hk.capture_area,
+                )
+                .clicked()
+                {
+                    self.begin_area(Intent::Copy, &ctx);
+                }
+                ui.add_space(14.0);
+
+                // ---- secondary tiles, grouped by job -------------------
+                // Even counts per group (4 + 2) so no group ever ends on an
+                // orphan card — the old 7-tile flat grid always did.
+                let mut clicked: Option<TileAction> = None;
+                let start_specs: [(Icon, &'static str, &'static str, String, TileAction); 4] = [
                     (
                         Icon::Monitor,
                         t.act_full_title,
                         t.act_full_desc,
                         hk.capture_full.clone(),
-                        false,
                         TileAction::CaptureFull,
                     ),
                     (
@@ -5459,7 +5549,6 @@ impl PinSightApp {
                         t.act_long_title,
                         t.act_long_desc,
                         hk.long_capture.clone(),
-                        false,
                         TileAction::LongShot,
                     ),
                     (
@@ -5471,15 +5560,22 @@ impl PinSightApp {
                         },
                         t.act_record_desc,
                         hk.record.clone(),
-                        false,
                         TileAction::Record,
                     ),
+                    (
+                        Icon::Image,
+                        t.act_window_title,
+                        t.act_window_desc,
+                        String::new(),
+                        TileAction::WindowPicker,
+                    ),
+                ];
+                let tool_specs: [(Icon, &'static str, &'static str, String, TileAction); 2] = [
                     (
                         Icon::Pin,
                         t.act_pin_title,
                         t.act_pin_desc,
                         hk.pin_clipboard.clone(),
-                        false,
                         TileAction::PinClipboard,
                     ),
                     (
@@ -5487,34 +5583,45 @@ impl PinSightApp {
                         t.act_control_title,
                         t.act_control_desc,
                         hk.capture_control.clone(),
-                        false,
                         TileAction::CaptureControl,
                     ),
                 ];
-
-                let gap = 12.0;
-                let tile_w = ((ui.available_width() - gap) / 2.0).max(180.0);
-                let mut clicked = None;
-                for chunk in specs.chunks(2) {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = gap;
-                        for (icon, title, desc, shortcut, primary, action) in chunk {
-                            ui.allocate_ui(egui::vec2(tile_w, 84.0), |ui| {
-                                ui.set_width(tile_w);
-                                if ui::action_tile(ui, p, *icon, title, desc, shortcut, *primary)
-                                    .clicked()
-                                {
-                                    clicked = Some(*action);
-                                }
-                            });
+                for (header_icon, title, specs) in [
+                    (Icon::Info, t.home_group_start, &start_specs[..]),
+                    (Icon::Palette, t.home_group_tools, &tool_specs[..]),
+                ] {
+                    ui::section_header(ui, p, header_icon, title);
+                    let gap = 12.0;
+                    let tile_w = ((ui.available_width() - gap) / 2.0).max(180.0);
+                    let mut rows = specs.chunks(2).peekable();
+                    while let Some(chunk) = rows.next() {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = gap;
+                            for (icon, title, desc, shortcut, action) in chunk {
+                                ui.allocate_ui(
+                                    egui::vec2(tile_w, ui::action_tile_height(ui)),
+                                    |ui| {
+                                        ui.set_width(tile_w);
+                                        if ui::action_tile(
+                                            ui, p, *icon, title, desc, shortcut, false,
+                                        )
+                                        .clicked()
+                                        {
+                                            clicked = Some(*action);
+                                        }
+                                    },
+                                );
+                            }
+                        });
+                        if rows.peek().is_some() {
+                            ui.add_space(gap);
                         }
-                    });
-                    ui.add_space(gap);
+                    }
+                    ui.add_space(14.0);
                 }
 
                 if let Some(action) = clicked {
                     match action {
-                        TileAction::CaptureArea => self.begin_area(Intent::Copy, &ctx),
                         TileAction::CaptureFull => self.begin_full_copy(&ctx),
                         TileAction::PinClipboard => self.pin_clipboard(),
                         TileAction::LongShot => self.begin_area(Intent::LongShot, &ctx),
@@ -5527,166 +5634,191 @@ impl PinSightApp {
                             }
                         }
                         TileAction::CaptureControl => self.start_pending(AreaJob::Control, &ctx),
+                        TileAction::WindowPicker => {
+                            self.window_picker = Some(capture::list_windows())
+                        }
                     }
                 }
 
-                ui.add_space(8.0);
-
-                // ---- running jobs --------------------------------------
-                if self.record_job.is_some() || self.long_job.is_some() {
-                    ui::section_header(ui, p, Icon::Info, t.activity_title);
-                    ui::card(ui, p, |ui| {
-                        if let Some(job) = &self.record_job {
-                            ui.horizontal(|ui| {
-                                let (dot, _) = ui.allocate_exact_size(
-                                    egui::vec2(10.0, 10.0),
-                                    egui::Sense::hover(),
-                                );
-                                ui.painter().circle_filled(dot.center(), 4.0, p.danger);
-                                ui.label(
-                                    egui::RichText::new(format!(
-                                        "{:.1}s · {} {}",
-                                        job.started.elapsed().as_secs_f32(),
-                                        job.frames,
-                                        t.frames
-                                    ))
-                                    .color(p.text),
-                                );
-                                ui.label(
-                                    egui::RichText::new(job.path.display().to_string())
-                                        .size(11.0)
-                                        .color(p.text_weak),
-                                );
-                            });
-                        }
-                        if let Some(job) = &self.long_job {
-                            ui.horizontal(|ui| {
-                                ui.spinner();
-                                ui.label(
-                                    egui::RichText::new(format!(
-                                        "{} · {} {} · {} {} px",
-                                        t.long_running, job.frames, t.frames, job.height, t.tall
-                                    ))
-                                    .color(p.text),
-                                );
-                            });
-                        }
-                    });
-                    ui.add_space(18.0);
-                }
-
-                // ---- last capture --------------------------------------
-                ui::section_header(ui, p, Icon::Layers, t.recent_title);
-                ui::card(ui, p, |ui| {
-                    let Some(image) = self.last_image.clone() else {
-                        ui::hint_row(ui, p, Icon::Crop, t.recent_empty);
-                        ui.add_space(6.0);
-                        ui.label(
-                            egui::RichText::new("提示：截图后可直接复制、钉到屏幕、保存或 OCR / Tip: after capture, copy, pin, save or OCR.")
-                                .size(11.0)
-                                .color(p.text_weak),
-                        );
-                        return;
-                    };
-                    let width = ui.available_width();
-                    let (rect, _) =
-                        ui.allocate_exact_size(egui::vec2(width, 150.0), egui::Sense::hover());
-                    let texture = self.texture_for(ui.ctx(), "last", &image);
-                    ui::paint_thumbnail(ui.painter(), rect, &texture, p);
-
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            egui::RichText::new(format!("{}×{}", image.width(), image.height()))
-                                .monospace()
-                                .size(11.5)
-                                .color(p.text_weak),
-                        );
-                        if let Some(at) = self.last_capture_at {
-                            let secs = at.elapsed().as_secs();
-                            let rel = if secs < 60 { format!("· {secs}s") }
-                                else if secs < 3600 { format!("· {}m", secs / 60) }
-                                else { format!("· {}h {}m", secs / 3600, (secs % 3600) / 60) };
-                            ui.label(
-                                egui::RichText::new(rel)
-                                    .size(11.0)
-                                    .color(p.text_weak),
-                            );
-                        }
-                        if let Some(path) = self.last_saved.clone() {
-                            if ui.small_button("path").on_hover_text(path.display().to_string()).clicked() {
-                                if let Ok(mut clipboard) = arboard::Clipboard::new() {
-                                    let _ = clipboard.set_text(path.display().to_string());
-                                    self.toast(self.tr.tr.copied, false);
-                                }
-                            }
-                        }
-                        if ui.small_button("×").on_hover_text(t.history_delete).clicked() {
-                            self.last_image = None;
-                            self.last_saved = None;
-                            self.last_capture_at = None;
-                        }
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui::link_button(ui, p, Icon::Folder, t.open_folder).clicked() {
-                                if let Some(path) = self.last_saved.clone() {
-                                    crate::update::reveal(&path);
-                                } else {
-                                    #[cfg(windows)]
-                                    {
-                                        let _ = std::process::Command::new("explorer")
-                                            .arg(&self.config.save_dir)
-                                            .spawn();
-                                    }
-                                    #[cfg(target_os = "macos")]
-                                    {
-                                        let _ = std::process::Command::new("open")
-                                            .arg(&self.config.save_dir)
-                                            .spawn();
-                                    }
-                                    #[cfg(all(unix, not(target_os = "macos")))]
-                                    {
-                                        let _ = std::process::Command::new("xdg-open")
-                                            .arg(&self.config.save_dir)
-                                            .spawn();
-                                    }
-                                }
-                            }
-                            if ui::link_button(ui, p, Icon::Globe, t.ov_upload).clicked() {
-                                self.upload_last();
-                            }
-                            if ui::link_button(ui, p, Icon::Save, t.act_save_title).clicked() {
-                                self.save_last();
-                            }
-                            if ui::link_button(ui, p, Icon::Pencil, t.history_edit).clicked() {
-                                self.edit_last(&ctx);
-                            }
-                            if ui::link_button(ui, p, Icon::Copy, t.ov_copy).clicked() {
-                                self.copy_last();
-                            }
-                            if ui::link_button(ui, p, Icon::Pin, t.ov_pin).clicked() {
-                                let image = (*image).clone();
-                                self.add_pin(image, None);
-                                self.toast(self.tr.tr.pinned, false);
-                            }
-                        });
-                    });
-                });
-
-                if let Some(path) = self.last_saved.clone() {
-                    ui.add_space(10.0);
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            egui::RichText::new(path.display().to_string())
-                                .size(11.0)
-                                .color(p.text_weak),
-                        );
-                        if ui::link_button(ui, p, Icon::Folder, t.open_folder).clicked() {
-                            util::open_path(&path);
-                        }
-                    });
-                }
-                ui.add_space(10.0);
+                self.running_jobs_card(ui, p);
+                self.last_capture_card(ui, p);
             });
+    }
+
+    /// First-run checklist: says what to do, in order, and gets out of the way
+    /// for good once dismissed.
+    fn onboarding_card(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        let t = self.tr.tr;
+        ui::card(ui, p, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(t.onboard_title).strong().color(p.text));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.small_button(t.onboard_dismiss).clicked() {
+                        self.config.ui_prefs.onboarding_done = true;
+                        let _ = self.config.save();
+                    }
+                });
+            });
+            ui.add_space(6.0);
+            let key = if self.config.hotkeys.capture_area.is_empty() {
+                "Ctrl+Shift+A".to_string()
+            } else {
+                self.config.hotkeys.capture_area.clone()
+            };
+            ui::step_row(ui, p, 1, &t.onboard_step1.replace("{key}", &key));
+            ui::step_row(ui, p, 2, t.onboard_step2);
+            ui::step_row(ui, p, 3, t.onboard_step3);
+        });
+    }
+
+    /// Recording and scroll-capture progress, when either job is running.
+    fn running_jobs_card(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        if self.record_job.is_none() && self.long_job.is_none() {
+            return;
+        }
+        let t = self.tr.tr;
+        ui::section_header(ui, p, Icon::Info, t.activity_title);
+        ui::card(ui, p, |ui| {
+            if let Some(job) = &self.record_job {
+                ui.horizontal(|ui| {
+                    let (dot, _) =
+                        ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+                    ui.painter().circle_filled(dot.center(), 4.0, p.danger);
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "{:.1}s · {} {}",
+                            job.started.elapsed().as_secs_f32(),
+                            job.frames,
+                            t.frames
+                        ))
+                        .color(p.text),
+                    );
+                    ui.label(
+                        egui::RichText::new(job.path.display().to_string())
+                            .size(ui::scaled(ui, 11.0))
+                            .color(p.text_weak),
+                    );
+                });
+            }
+            if let Some(job) = &self.long_job {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "{} · {} {} · {} {} px",
+                            t.long_running, job.frames, t.frames, job.height, t.tall
+                        ))
+                        .color(p.text),
+                    );
+                });
+            }
+        });
+        ui.add_space(16.0);
+    }
+
+    /// The last capture: thumbnail, when it happened, and the shared Action Bar.
+    fn last_capture_card(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        let t = self.tr.tr;
+        let ctx = ui.ctx().clone();
+        ui::section_header(ui, p, Icon::Layers, t.recent_title);
+        ui::card(ui, p, |ui| {
+            let Some(image) = self.last_image.clone() else {
+                // Empty state: say what to press and let it be clicked, instead
+                // of only describing the shortcut in grey text.
+                ui::hint_row(ui, p, Icon::Crop, t.recent_empty);
+                ui.add_space(8.0);
+                if ui::primary_button(ui, p, t.act_area_title).clicked() {
+                    self.begin_area(Intent::Copy, &ctx);
+                }
+                return;
+            };
+            let width = ui.available_width();
+            let thumb_h = (width * 0.24).clamp(110.0, 200.0);
+            let (rect, _) =
+                ui.allocate_exact_size(egui::vec2(width, thumb_h), egui::Sense::hover());
+            let texture = self.texture_for(ui.ctx(), "last", &image);
+            ui::paint_thumbnail(ui.painter(), rect, &texture, p);
+
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new(format!("{}×{}", image.width(), image.height()))
+                        .monospace()
+                        .size(ui::scaled(ui, 11.5))
+                        .color(p.text_weak),
+                );
+                if let Some(at) = self.last_capture_at {
+                    ui.label(
+                        egui::RichText::new(format!("· {}", relative_age(at.elapsed(), t)))
+                            .size(ui::scaled(ui, 11.0))
+                            .color(p.text_weak),
+                    );
+                }
+                if let Some(path) = self.last_saved.clone() {
+                    if ui
+                        .small_button("path")
+                        .on_hover_text(path.display().to_string())
+                        .clicked()
+                    {
+                        if let Ok(mut clipboard) = arboard::Clipboard::new() {
+                            let _ = clipboard.set_text(path.display().to_string());
+                            self.toast(self.tr.tr.copied, false);
+                        }
+                    }
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .small_button("×")
+                        .on_hover_text(t.history_delete)
+                        .clicked()
+                    {
+                        self.last_image = None;
+                        self.last_saved = None;
+                        self.last_capture_at = None;
+                    }
+                });
+            });
+
+            ui.add_space(6.0);
+            let state = ui::ActionBarState {
+                can_edit: true,
+                can_ocr: crate::ocr::available(),
+                can_translate: crate::ocr::available() && self.config.translate.is_configured(),
+                can_upload: self.config.upload.enabled,
+                uploading: self.upload_rx.is_some(),
+            };
+            if let Some(action) = ui::action_bar(ui, p, &state, t) {
+                match action {
+                    ui::Action::Copy => self.copy_last(),
+                    ui::Action::Save => self.save_last(),
+                    ui::Action::Pin => {
+                        let image = (*image).clone();
+                        self.add_pin(image, None);
+                        self.toast(self.tr.tr.pinned, false);
+                    }
+                    ui::Action::Edit => self.edit_last_with(&ctx, LastEdit::Annotate),
+                    ui::Action::Ocr => self.edit_last_with(&ctx, LastEdit::Ocr),
+                    ui::Action::Translate => self.edit_last_with(&ctx, LastEdit::Translate),
+                    ui::Action::Upload => self.upload_last(),
+                    ui::Action::OpenFolder => {
+                        if let Some(path) = self.last_saved.clone() {
+                            crate::update::reveal(&path);
+                        } else {
+                            util::open_path(&self.config.save_dir);
+                        }
+                    }
+                }
+            }
+
+            if let Some(path) = self.last_saved.clone() {
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(path.display().to_string())
+                        .size(ui::scaled(ui, 11.0))
+                        .color(p.text_weak),
+                );
+            }
+        });
     }
 
     fn pins_page(&mut self, ui: &mut egui::Ui, p: &Palette) {
@@ -5705,14 +5837,14 @@ impl PinSightApp {
                     ui.add_space(12.0);
                     ui.label(
                         egui::RichText::new(t.pins_empty_title)
-                            .size(15.0)
+                            .size(ui::scaled(ui, 15.0))
                             .strong()
                             .color(p.text),
                     );
                     ui.add_space(2.0);
                     ui.label(
                         egui::RichText::new(t.pins_empty_desc)
-                            .size(12.0)
+                            .size(ui::scaled(ui, 12.0))
                             .color(p.text_weak),
                     );
                     ui.add_space(28.0);
@@ -6210,7 +6342,11 @@ impl PinSightApp {
                 if let Some(fallback) = &self.font_report.fallback {
                     line.push_str(&format!(" + {fallback}"));
                 }
-                ui.label(egui::RichText::new(line).size(11.0).color(p.text_weak));
+                ui.label(
+                    egui::RichText::new(line)
+                        .size(ui::scaled(ui, 11.0))
+                        .color(p.text_weak),
+                );
             }
         });
     }
@@ -6227,7 +6363,7 @@ impl PinSightApp {
                     Some(path) => path.display().to_string(),
                     None => t.bg_none.to_string(),
                 })
-                .size(11.0)
+                .size(ui::scaled(ui, 11.0))
                 .color(p.text_weak),
             );
             ui.add_space(8.0);
@@ -6322,7 +6458,7 @@ impl PinSightApp {
                 ui.label(
                     egui::RichText::new(Config::path().display().to_string())
                         .monospace()
-                        .size(11.0)
+                        .size(ui::scaled(ui, 11.0))
                         .color(p.text_weak),
                 );
                 if ui::link_button(ui, p, Icon::Folder, t.open_config).clicked() {
@@ -6334,7 +6470,7 @@ impl PinSightApp {
             if !config::is_portable() {
                 ui.label(
                     egui::RichText::new(t.config_installed_hint)
-                        .size(11.0)
+                        .size(ui::scaled(ui, 11.0))
                         .color(p.text_weak),
                 );
             }
@@ -6347,7 +6483,7 @@ impl PinSightApp {
             ui.add(
                 egui::Label::new(
                     egui::RichText::new(t.out_naming_hint)
-                        .size(11.0)
+                        .size(ui::scaled(ui, 11.0))
                         .color(p.text_weak),
                 )
                 .wrap(),
@@ -6382,7 +6518,7 @@ impl PinSightApp {
                         self.config.image_format.extension()
                     ))
                     .monospace()
-                    .size(12.0)
+                    .size(ui::scaled(ui, 12.0))
                     .color(p.accent),
                 );
             });
@@ -6394,7 +6530,7 @@ impl PinSightApp {
                 // panel is never half English.
                 ui.label(
                     egui::RichText::new(t.nm_date_codes)
-                        .size(11.0)
+                        .size(ui::scaled(ui, 11.0))
                         .color(p.text_weak),
                 );
                 for code in crate::naming::DATE_CODES {
@@ -6402,30 +6538,34 @@ impl PinSightApp {
                         ui.label(
                             egui::RichText::new(format!("${code}$"))
                                 .monospace()
-                                .size(11.5)
+                                .size(ui::scaled(ui, 11.5))
                                 .color(p.accent),
                         );
                         ui.label(
                             egui::RichText::new(naming_code_desc(code, t))
-                                .size(11.0)
+                                .size(ui::scaled(ui, 11.0))
                                 .color(p.text_weak),
                         );
                     });
                 }
 
                 ui.add_space(6.0);
-                ui.label(egui::RichText::new(t.nm_vars).size(11.0).color(p.text_weak));
+                ui.label(
+                    egui::RichText::new(t.nm_vars)
+                        .size(ui::scaled(ui, 11.0))
+                        .color(p.text_weak),
+                );
                 for name in crate::naming::VAR_NAMES {
                     ui.horizontal(|ui| {
                         ui.label(
                             egui::RichText::new(format!("%{name}%"))
                                 .monospace()
-                                .size(11.5)
+                                .size(ui::scaled(ui, 11.5))
                                 .color(p.accent),
                         );
                         ui.label(
                             egui::RichText::new(naming_var_desc(name, t))
-                                .size(11.0)
+                                .size(ui::scaled(ui, 11.0))
                                 .color(p.text_weak),
                         );
                     });
@@ -6434,7 +6574,7 @@ impl PinSightApp {
                 ui.label(
                     egui::RichText::new(t.nm_env_hint)
                         .monospace()
-                        .size(11.0)
+                        .size(ui::scaled(ui, 11.0))
                         .color(p.text_weak),
                 );
             });
@@ -6506,7 +6646,7 @@ impl PinSightApp {
             ui.add(
                 egui::Label::new(
                     egui::RichText::new(t.out_decorations_hint)
-                        .size(11.0)
+                        .size(ui::scaled(ui, 11.0))
                         .color(p.text_weak),
                 )
                 .wrap(),
@@ -6778,8 +6918,12 @@ impl PinSightApp {
                 });
             }
             ui.add(
-                egui::Label::new(egui::RichText::new(t.ws_hint).size(11.0).color(p.text_weak))
-                    .wrap(),
+                egui::Label::new(
+                    egui::RichText::new(t.ws_hint)
+                        .size(ui::scaled(ui, 11.0))
+                        .color(p.text_weak),
+                )
+                .wrap(),
             );
         });
 
@@ -6827,7 +6971,7 @@ impl PinSightApp {
                 ui.label(
                     egui::RichText::new(text)
                         .monospace()
-                        .size(11.0)
+                        .size(ui::scaled(ui, 11.0))
                         .color(p.text_weak),
                 );
             });
@@ -6847,7 +6991,7 @@ impl PinSightApp {
                 ui.label(
                     egui::RichText::new(text)
                         .monospace()
-                        .size(11.0)
+                        .size(ui::scaled(ui, 11.0))
                         .color(p.text_weak),
                 );
             });
@@ -6924,7 +7068,7 @@ impl PinSightApp {
             ui.add_space(2.0);
             ui.label(
                 egui::RichText::new(t.rec_device_hint)
-                    .size(11.0)
+                    .size(ui::scaled(ui, 11.0))
                     .color(p.text_weak),
             );
         });
@@ -6948,7 +7092,7 @@ impl PinSightApp {
                 ui.add(
                     egui::Label::new(
                         egui::RichText::new(t.out_clip_image_hint)
-                            .size(11.0)
+                            .size(ui::scaled(ui, 11.0))
                             .color(p.text_weak),
                     )
                     .wrap(),
@@ -7024,7 +7168,7 @@ impl PinSightApp {
                                         t.up_preset_required,
                                         required.join(" / ")
                                     ))
-                                    .size(11.0)
+                                    .size(ui::scaled(ui, 11.0))
                                     .color(p.text_weak),
                                 )
                                 .wrap(),
@@ -7060,7 +7204,7 @@ impl PinSightApp {
                         ui.add(
                             egui::Label::new(
                                 egui::RichText::new(t.up_preset_hint)
-                                    .size(11.0)
+                                    .size(ui::scaled(ui, 11.0))
                                     .color(p.text_weak),
                             )
                             .wrap(),
@@ -7144,7 +7288,7 @@ impl PinSightApp {
                                 self.config.upload.local.folder.display().to_string(),
                             )
                             .monospace()
-                            .size(11.0)
+                            .size(ui::scaled(ui, 11.0))
                             .color(p.text_weak),
                         );
                     });
@@ -7152,8 +7296,12 @@ impl PinSightApp {
             }
             ui.add_space(4.0);
             ui.add(
-                egui::Label::new(egui::RichText::new(t.up_hint).size(11.0).color(p.text_weak))
-                    .wrap(),
+                egui::Label::new(
+                    egui::RichText::new(t.up_hint)
+                        .size(ui::scaled(ui, 11.0))
+                        .color(p.text_weak),
+                )
+                .wrap(),
             );
         });
     }
@@ -7530,7 +7678,7 @@ impl PinSightApp {
             ui.add(
                 egui::Label::new(
                     egui::RichText::new(t.control_snap_hint)
-                        .size(11.0)
+                        .size(ui::scaled(ui, 11.0))
                         .color(p.text_weak),
                 )
                 .wrap(),
@@ -7539,14 +7687,14 @@ impl PinSightApp {
             ui.add_space(8.0);
             ui.label(
                 egui::RichText::new(t.cursor_effects)
-                    .size(13.0)
+                    .size(ui::scaled(ui, 13.0))
                     .color(p.text)
                     .strong(),
             );
             ui.add(
                 egui::Label::new(
                     egui::RichText::new(t.cursor_effects_hint)
-                        .size(11.0)
+                        .size(ui::scaled(ui, 11.0))
                         .color(p.text_weak),
                 )
                 .wrap(),
@@ -7582,7 +7730,7 @@ impl PinSightApp {
                 let active = crate::hdr::any_hdr();
                 ui.label(
                     egui::RichText::new(if active { t.hdr_detected } else { t.hdr_none })
-                        .size(12.0)
+                        .size(ui::scaled(ui, 12.0))
                         .color(if active { p.warn } else { p.text_weak }),
                 );
             });
@@ -7597,7 +7745,7 @@ impl PinSightApp {
             ui.add(
                 egui::Label::new(
                     egui::RichText::new(t.hdr_fix_hint)
-                        .size(11.0)
+                        .size(ui::scaled(ui, 11.0))
                         .color(p.text_weak),
                 )
                 .wrap(),
@@ -7688,7 +7836,7 @@ impl PinSightApp {
             ui.add(
                 egui::Label::new(
                     egui::RichText::new(t.long_settings_hint)
-                        .size(11.0)
+                        .size(ui::scaled(ui, 11.0))
                         .color(p.text_weak),
                 )
                 .wrap(),
@@ -7796,7 +7944,7 @@ impl PinSightApp {
             ui.add(
                 egui::Label::new(
                     egui::RichText::new(t.auto_hint)
-                        .size(11.0)
+                        .size(ui::scaled(ui, 11.0))
                         .color(p.text_weak),
                 )
                 .wrap(),
@@ -7879,7 +8027,7 @@ impl PinSightApp {
             ui.add(
                 egui::Label::new(
                     egui::RichText::new(t.auto_workflow_hint)
-                        .size(11.0)
+                        .size(ui::scaled(ui, 11.0))
                         .color(p.text_weak),
                 )
                 .wrap(),
@@ -7975,7 +8123,7 @@ impl PinSightApp {
             ui.add(
                 egui::Label::new(
                     egui::RichText::new(t.pin_grid_hint)
-                        .size(11.0)
+                        .size(ui::scaled(ui, 11.0))
                         .color(p.text_weak),
                 )
                 .wrap(),
@@ -8051,7 +8199,7 @@ impl PinSightApp {
             ui.add(
                 egui::Label::new(
                     egui::RichText::new(t.pin_behavior_note)
-                        .size(11.0)
+                        .size(ui::scaled(ui, 11.0))
                         .color(p.text_weak),
                 )
                 .wrap(),
@@ -8120,7 +8268,7 @@ impl PinSightApp {
             ui.add(
                 egui::Label::new(
                     egui::RichText::new(t.pin_text_to_image_hint)
-                        .size(11.0)
+                        .size(ui::scaled(ui, 11.0))
                         .color(p.text_weak),
                 )
                 .wrap(),
@@ -8160,7 +8308,7 @@ impl PinSightApp {
             ui.add_space(4.0);
             ui.label(
                 egui::RichText::new(t.ctl_mouse_hint)
-                    .size(12.0)
+                    .size(ui::scaled(ui, 12.0))
                     .color(p.text_weak),
             );
             ui.add_space(10.0);
@@ -8178,7 +8326,7 @@ impl PinSightApp {
             ui.add_space(4.0);
             ui.label(
                 egui::RichText::new(t.ctl_gestures_hint)
-                    .size(12.0)
+                    .size(ui::scaled(ui, 12.0))
                     .color(p.text_weak),
             );
             ui.add_space(10.0);
@@ -8261,7 +8409,7 @@ impl PinSightApp {
                         ui.add_space(6.0);
                         ui.label(
                             egui::RichText::new(t.gst_double)
-                                .size(11.5)
+                                .size(ui::scaled(ui, 11.5))
                                 .color(p.text_weak),
                         );
                         if ui::toggle(ui, p, &mut next.double_click).changed() {}
@@ -8294,7 +8442,7 @@ impl PinSightApp {
             ui.add_space(6.0);
             ui.label(
                 egui::RichText::new(t.ctl_app_keys_hint)
-                    .size(12.0)
+                    .size(ui::scaled(ui, 12.0))
                     .color(p.text_weak),
             );
             ui.add_space(10.0);
@@ -8351,9 +8499,17 @@ impl PinSightApp {
                     if dup[i] {
                         colour = p.danger;
                     }
-                    ui.label(egui::RichText::new(text).size(13.0).color(colour));
+                    ui.label(
+                        egui::RichText::new(text)
+                            .size(ui::scaled(ui, 13.0))
+                            .color(colour),
+                    );
                     if dup[i] {
-                        ui.label(egui::RichText::new(t.ctl_dup).size(11.0).color(p.danger));
+                        ui.label(
+                            egui::RichText::new(t.ctl_dup)
+                                .size(ui::scaled(ui, 11.0))
+                                .color(p.danger),
+                        );
                     }
                     let button = if recording {
                         ui::link_button(ui, p, Icon::Close, t.key_cancel)
@@ -8488,7 +8644,7 @@ impl PinSightApp {
             ui.add_space(12.0);
             ui.label(
                 egui::RichText::new(t.upd_note)
-                    .size(12.0)
+                    .size(ui::scaled(ui, 12.0))
                     .color(p.text_weak),
             );
             ui.add_space(10.0);
@@ -8498,14 +8654,18 @@ impl PinSightApp {
                 UpdateUi::Idle => {
                     ui.label(
                         egui::RichText::new(t.upd_idle)
-                            .size(12.0)
+                            .size(ui::scaled(ui, 12.0))
                             .color(p.text_weak),
                     );
                 }
                 UpdateUi::Checking => {
                     ui.horizontal(|ui| {
                         ui.spinner();
-                        ui.label(egui::RichText::new(t.upd_checking).size(12.5).color(p.text));
+                        ui.label(
+                            egui::RichText::new(t.upd_checking)
+                                .size(ui::scaled(ui, 12.5))
+                                .color(p.text),
+                        );
                     });
                 }
                 UpdateUi::Ready => {
@@ -8513,14 +8673,14 @@ impl PinSightApp {
                     if let Some(rel) = report.and_then(|r| r.available()) {
                         ui.label(
                             egui::RichText::new(format!("{} v{}", t.upd_available, rel.version))
-                                .size(13.5)
+                                .size(ui::scaled(ui, 13.5))
                                 .strong()
                                 .color(p.accent),
                         );
                     } else if let Some(report) = report {
                         ui.label(
                             egui::RichText::new(format!("{} ({})", t.upd_uptodate, report.current))
-                                .size(12.5)
+                                .size(ui::scaled(ui, 12.5))
                                 .color(p.success),
                         );
                     }
@@ -8534,13 +8694,13 @@ impl PinSightApp {
                                     asset.name,
                                     crate::update::human_size(asset.size)
                                 ))
-                                .size(11.5)
+                                .size(ui::scaled(ui, 11.5))
                                 .monospace()
                                 .color(p.text_weak),
                             ),
                             None => ui.label(
                                 egui::RichText::new(t.upd_no_asset)
-                                    .size(11.5)
+                                    .size(ui::scaled(ui, 11.5))
                                     .color(p.danger),
                             ),
                         };
@@ -8585,7 +8745,7 @@ impl PinSightApp {
                 UpdateUi::Downloaded(path) => {
                     ui.label(
                         egui::RichText::new(format!("{} {}", t.upd_downloaded, path.display()))
-                            .size(11.5)
+                            .size(ui::scaled(ui, 11.5))
                             .color(p.success),
                     );
                     ui.add_space(8.0);
@@ -8600,7 +8760,11 @@ impl PinSightApp {
                     });
                 }
                 UpdateUi::Error(err) => {
-                    ui.label(egui::RichText::new(err.as_str()).size(12.0).color(p.danger));
+                    ui.label(
+                        egui::RichText::new(err.as_str())
+                            .size(ui::scaled(ui, 12.0))
+                            .color(p.danger),
+                    );
                 }
             }
 
@@ -8610,13 +8774,13 @@ impl PinSightApp {
                     ui.add_space(16.0);
                     ui.label(
                         egui::RichText::new(t.upd_changelog)
-                            .size(13.0)
+                            .size(ui::scaled(ui, 13.0))
                             .strong()
                             .color(p.text),
                     );
                     ui.label(
                         egui::RichText::new(t.upd_changelog_hint)
-                            .size(11.0)
+                            .size(ui::scaled(ui, 11.0))
                             .color(p.text_weak),
                     );
                     ui.add_space(8.0);
@@ -8647,7 +8811,7 @@ impl PinSightApp {
                                     ui.label(
                                         egui::RichText::new(format!("v{}", rel.version))
                                             .monospace()
-                                            .size(12.5)
+                                            .size(ui::scaled(ui, 12.5))
                                             .strong()
                                             .color(p.text),
                                     );
@@ -8667,11 +8831,15 @@ impl PinSightApp {
                                     }
                                     if rel.prerelease {
                                         ui.label(
-                                            egui::RichText::new("beta").size(10.0).color(p.warn),
+                                            egui::RichText::new("beta")
+                                                .size(ui::scaled(ui, 10.0))
+                                                .color(p.warn),
                                         );
                                     }
                                     ui.label(
-                                        egui::RichText::new(date).size(11.0).color(p.text_weak),
+                                        egui::RichText::new(date)
+                                            .size(ui::scaled(ui, 11.0))
+                                            .color(p.text_weak),
                                     );
                                 })
                                 .body_unindented(|ui| {
@@ -8679,13 +8847,13 @@ impl PinSightApp {
                                     if rel.notes.trim().is_empty() {
                                         ui.label(
                                             egui::RichText::new(t.upd_no_notes)
-                                                .size(11.5)
+                                                .size(ui::scaled(ui, 11.5))
                                                 .color(p.text_weak),
                                         );
                                     } else {
                                         ui.label(
                                             egui::RichText::new(rel.notes.as_str())
-                                                .size(11.5)
+                                                .size(ui::scaled(ui, 11.5))
                                                 .color(p.text),
                                         );
                                     }
@@ -8858,7 +9026,7 @@ impl PinSightApp {
             ui.add(
                 egui::Label::new(
                     egui::RichText::new(t.upd_proxy_note)
-                        .size(12.0)
+                        .size(ui::scaled(ui, 12.0))
                         .color(p.text_weak),
                 )
                 .wrap(),
@@ -8876,14 +9044,14 @@ impl PinSightApp {
             ui.add_space(4.0);
             ui.label(
                 egui::RichText::new(t.hotkeys_hint)
-                    .size(11.0)
+                    .size(ui::scaled(ui, 11.0))
                     .color(p.text_weak),
             );
             if !self.hotkeys.failures.is_empty() {
                 ui.add_space(4.0);
                 ui.label(
                     egui::RichText::new(t.hotkeys_conflict_hint)
-                        .size(11.0)
+                        .size(ui::scaled(ui, 11.0))
                         .color(p.danger),
                 );
             }
@@ -8974,7 +9142,11 @@ impl PinSightApp {
                             BindingError::Invalid => t.hotkey_invalid,
                             BindingError::Backend => t.hotkey_warning,
                         };
-                        ui.label(egui::RichText::new(reason).size(11.0).color(p.danger));
+                        ui.label(
+                            egui::RichText::new(reason)
+                                .size(ui::scaled(ui, 11.0))
+                                .color(p.danger),
+                        );
                     }
                 });
             }
@@ -9194,11 +9366,19 @@ impl PinSightApp {
             ];
             for (label, value) in rows {
                 if value.is_empty() {
-                    ui.label(egui::RichText::new(label).size(11.0).color(p.text_weak));
+                    ui.label(
+                        egui::RichText::new(label)
+                            .size(ui::scaled(ui, 11.0))
+                            .color(p.text_weak),
+                    );
                     continue;
                 }
                 ui::field_row(ui, p, label, |ui| {
-                    ui.label(egui::RichText::new(value).size(11.5).color(p.text_weak));
+                    ui.label(
+                        egui::RichText::new(value)
+                            .size(ui::scaled(ui, 11.5))
+                            .color(p.text_weak),
+                    );
                 });
             }
         });
@@ -9206,23 +9386,50 @@ impl PinSightApp {
     fn status_bar(&mut self, ui: &mut egui::Ui, p: &Palette) {
         ui.horizontal(|ui| {
             if let Some(toast) = &self.toast {
-                if toast.at.elapsed() < TOAST_LIFETIME {
+                if toast.at.elapsed() < toast_lifetime(toast.error) {
                     let color = if toast.error { p.danger } else { p.success };
-                    let (dot, _) =
-                        ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
-                    ui.painter().circle_filled(dot.center(), 3.0, color);
-                    ui.label(egui::RichText::new(&toast.text).size(11.5).color(color));
+                    // A glyph as well as a colour: red vs green alone is
+                    // invisible to a colour-blind user.
+                    let (mark, _) =
+                        ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
+                    ui::paint_icon(
+                        ui.painter(),
+                        mark,
+                        if toast.error {
+                            Icon::Close
+                        } else {
+                            Icon::Check
+                        },
+                        color,
+                        2.0,
+                    );
+                    ui.label(
+                        egui::RichText::new(&toast.text)
+                            .size(ui::scaled(ui, 11.5))
+                            .color(color),
+                    );
+                    if ui
+                        .small_button("×")
+                        .on_hover_text(self.tr.tr.key_cancel)
+                        .clicked()
+                    {
+                        self.toast = None;
+                    }
                     ui.ctx().request_repaint_after(Duration::from_millis(400));
                 }
             } else if !self.hotkeys.failures.is_empty() {
                 let msg = self.hotkey_failure_message();
-                ui.label(egui::RichText::new(msg).size(11.0).color(p.warn));
+                ui.label(
+                    egui::RichText::new(msg)
+                        .size(ui::scaled(ui, 11.0))
+                        .color(p.warn),
+                );
             }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(
                     egui::RichText::new(self.tr.tr.tagline)
-                        .size(10.5)
+                        .size(ui::scaled(ui, 10.5))
                         .color(p.text_weak),
                 );
             });
@@ -9420,12 +9627,12 @@ impl PinSightApp {
             ui.add_space(2.0);
             ui.label(
                 egui::RichText::new(t.pin_group_hint)
-                    .size(11.0)
+                    .size(ui::scaled(ui, 11.0))
                     .color(p.text_weak),
             );
             ui.label(
                 egui::RichText::new(t.pin_group_active)
-                    .size(11.0)
+                    .size(ui::scaled(ui, 11.0))
                     .color(p.text_weak),
             );
         }
@@ -9433,13 +9640,15 @@ impl PinSightApp {
 }
 
 #[derive(Clone, Copy)]
+#[allow(dead_code)] // SaveLast is reachable through the tray/hotkey paths
 enum TileAction {
-    CaptureArea,
     CaptureFull,
     PinClipboard,
     LongShot,
     Record,
     CaptureControl,
+    /// Open the top-level window picker (a tool, not a start action).
+    WindowPicker,
 }
 
 #[derive(Clone, Copy)]
@@ -9607,7 +9816,7 @@ impl eframe::App for PinSightApp {
         self.show_trim_dialog(&ctx, &p);
 
         if let Some(toast) = &self.toast {
-            if toast.at.elapsed() > TOAST_LIFETIME {
+            if toast.at.elapsed() > toast_lifetime(toast.error) {
                 self.toast = None;
             } else {
                 ctx.request_repaint_after(Duration::from_millis(400));
@@ -9686,6 +9895,20 @@ fn naming_var_desc(name: &str, t: &crate::i18n::Strings) -> &'static str {
         "title" => t.nm_title,
         "title:50" => t.nm_title_cap,
         _ => "",
+    }
+}
+
+/// Human-readable age of the last capture: "12s ago", "3 min ago", "2 h ago".
+/// The old code printed raw seconds ("3600s"), which stopped meaning anything
+/// after the first minute.
+fn relative_age(elapsed: Duration, t: &crate::i18n::Strings) -> String {
+    let secs = elapsed.as_secs();
+    if secs < 60 {
+        t.ago_seconds.replace("{n}", &secs.to_string())
+    } else if secs < 3600 {
+        t.ago_minutes.replace("{n}", &(secs / 60).to_string())
+    } else {
+        t.ago_hours.replace("{n}", &(secs / 3600).to_string())
     }
 }
 

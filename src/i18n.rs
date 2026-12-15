@@ -235,14 +235,14 @@ macro_rules! strings {
 
 strings! {
     // ---- chrome -----------------------------------------------------------
-    tagline { en: "native capture · pin · record", zh: "原生截图 · 贴图 · 录屏", tw: "原生截圖 · 貼圖 · 錄影", ja: "ネイティブ撮影 · ピン · 録画", ko: "네이티브 캡처 · 핀 · 녹화", fr: "capture · épinglage · enregistrement natifs", de: "Nativ aufnehmen · anheften · aufzeichnen" }
+    tagline { en: "capture · understand · act", zh: "截取 · 理解 · 行动", tw: "擷取 · 理解 · 行動", ja: "撮る · 理解する · 動く", ko: "캡처 · 이해 · 행동", fr: "capturer · comprendre · agir", de: "aufnehmen · verstehen · handeln" }
     // Shown once at startup when the on-disk `config.json` could not be parsed:
     // the app reset to defaults and kept the bad file aside. `{path}` is the
     // location the malformed file was moved to (a `config.json.corrupt-<ts>`).
     cfg_reset { en: "Settings file was corrupt and reset to defaults. Backup kept at {path}", zh: "配置文件已损坏，已恢复为默认设置。原文件已另存为 {path}", tw: "設定檔已損壞，已恢復為預設設定。原檔案已另存為 {path}", ja: "設定ファイルが破損していたため既定値に戻しました。バックアップを {path} に保存しました", ko: "설정 파일이 손상되어 기본값으로 초기화되었습니다. 백업이 {path}에 저장되었습니다", fr: "Le fichier de configuration était corrompu et a été réinitialisé aux valeurs par défaut. Une copie est conservée dans {path}", de: "Die Konfigurationsdatei war beschädigt und wurde auf die Standardwerte zurückgesetzt. Eine Kopie liegt in {path}" }
     nav_capture { en: "Capture", zh: "截图", tw: "截圖", ja: "キャプチャ", ko: "캡처", fr: "Capturer", de: "Aufnehmen" }
     nav_pins { en: "Pins", zh: "贴图", tw: "貼圖", ja: "ピン", ko: "핀", fr: "Épingles", de: "Angeheftet" }
-    nav_history { en: "History", zh: "图库", tw: "圖庫", ja: "履歴", ko: "기록", fr: "Historique", de: "Verlauf" }
+    nav_history { en: "History", zh: "历史", tw: "歷史", ja: "履歴", ko: "기록", fr: "Historique", de: "Verlauf" }
     history_title { en: "Capture history", zh: "截图历史", tw: "截圖歷史", ja: "キャプチャ履歴", ko: "캡처 기록", fr: "Historique des captures", de: "Aufnahmeverlauf" }
     history_subtitle { en: "Everything saved to your capture folder", zh: "保存目录里的所有截图", tw: "儲存目錄裡的所有截圖", ja: "保存フォルダ内のすべてのキャプチャ", ko: "저장 폴더의 모든 캡처", fr: "Toutes les captures du dossier", de: "Alle Aufnahmen im Speicherordner" }
     hist_search { en: "Search text and file names…", zh: "搜索图片文字与文件名…", tw: "搜尋圖片文字與檔名…", ja: "テキストとファイル名を検索…", ko: "텍스트와 파일명 검색…", fr: "Rechercher texte et noms…", de: "Text und Dateinamen suchen…" }
@@ -272,15 +272,15 @@ strings! {
 
     // ---- capture page -----------------------------------------------------
     capture_title { en: "Capture", zh: "截图", tw: "截圖", ja: "キャプチャ", ko: "캡처", fr: "Capturer", de: "Aufnehmen" }
-    capture_subtitle { en: "Capture anything, then copy, pin, OCR or share in one flow.", zh: "截取任意内容，然后复制、贴图、OCR 或分享，一步到位。", tw: "擷取任意內容，然後複製、釘選、OCR 或分享，一步到位。", ja: "何でもキャプチャして、コピー・ピン留め・OCR・共有まで一連で。", ko: "무엇이든 캡처한 뒤 복사, 고정, OCR, 공유까지 한 번에.", fr: "Capturez, puis copiez, épinglez, OCR ou partagez en un seul flux.", de: "Aufnehmen und dann kopieren, anheften, OCR oder teilen – in einem Fluss." }
+    capture_subtitle { en: "Capture, understand, act.", zh: "截取、理解、行动。", tw: "擷取、理解、行動。", ja: "撮る、理解する、動く。", ko: "캡처하고, 이해하고, 행동하세요.", fr: "Capturer, comprendre, agir.", de: "Aufnehmen, verstehen, handeln." }
     act_area_title { en: "Capture area", zh: "区域截图", tw: "區域截圖", ja: "範囲を撮影", ko: "영역 캡처", fr: "Capturer une zone", de: "Bereich aufnehmen" }
-    act_area_desc { en: "Freeze the screen and drag a selection", zh: "冻结屏幕后拖拽框选", tw: "凍結螢幕後拖曳框選", ja: "画面を固定して範囲を選択", ko: "화면을 고정하고 영역을 선택", fr: "Figer l'écran puis sélectionner", de: "Bildschirm einfrieren und auswählen" }
+    act_area_desc { en: "Drag a region, get the shot", zh: "拖拽选区，立刻拿到图", tw: "拖曳選區，立刻拿到圖", ja: "範囲をドラッグして撮影", ko: "영역을 드래그해 바로 캡처", fr: "Tracer une zone, capturer", de: "Bereich ziehen, Aufnahme erhalten" }
     act_window_title { en: "Capture window", zh: "窗口截图", tw: "視窗截圖", ja: "ウィンドウを撮影", ko: "창 캡처", fr: "Capturer une fenêtre", de: "Fenster aufnehmen" }
     act_window_desc { en: "Pick a top-level window to capture", zh: "从列表中选择一个窗口", tw: "從清單中選擇一個視窗", ja: "一覧からウィンドウを選択", ko: "목록에서 창을 선택", fr: "Choisir une fenêtre", de: "Ein Fenster auswählen" }
     window_picker_title { en: "Pick a window", zh: "选择窗口", tw: "選擇視窗", ja: "ウィンドウを選択", ko: "창 선택", fr: "Choisir une fenêtre", de: "Fenster wählen" }
     window_picker_empty { en: "No capturable windows found", zh: "没有可截取的窗口", tw: "沒有可截取的視窗", ja: "撮影できるウィンドウがありません", ko: "캡처할 창이 없습니다", fr: "Aucune fenêtre capturable", de: "Keine aufnehmbaren Fenster" }
     act_full_title { en: "Full screen", zh: "全屏截图", tw: "全螢幕截圖", ja: "全画面", ko: "전체 화면", fr: "Plein écran", de: "Ganzer Bildschirm" }
-    act_full_desc { en: "Copy the display under the cursor", zh: "截取光标所在显示器并复制", tw: "截取游標所在螢幕並複製", ja: "カーソル下のディスプレイをコピー", ko: "커서가 있는 모니터를 복사", fr: "Copier l'écran sous le curseur", de: "Bildschirm unter dem Cursor kopieren" }
+    act_full_desc { en: "Copy the display under the cursor", zh: "截取光标所在的显示器", tw: "截取游標所在的螢幕", ja: "カーソル下のディスプレイを撮影", ko: "커서가 있는 모니터를 캡처", fr: "Capturer l'écran sous le curseur", de: "Bildschirm unter dem Cursor aufnehmen" }
     act_control_title { en: "Capture control", zh: "控件截图", tw: "控制項截圖", ja: "コントロールを撮影", ko: "컨트롤 캡처", fr: "Capturer un contrôle", de: "Steuerelement aufnehmen" }
     act_control_desc { en: "Snap the UI control under the cursor", zh: "截取光标下的界面控件", tw: "截取游標下的介面控制項", ja: "カーソル下のコントロールを撮影", ko: "커서 아래 UI 컨트롤 캡처", fr: "Capture le contrôle sous le curseur", de: "Das Steuerelement unter dem Cursor aufnehmen" }
     control_snap_level { en: "Control capture level", zh: "控件截取层级", tw: "控制項截取層級", ja: "コントロール撮影の階層", ko: "컨트롤 캡처 단계", fr: "Niveau de capture du contrôle", de: "Ebene der Steuerelementaufnahme" }
@@ -290,14 +290,28 @@ strings! {
     control_level_window { en: "Window", zh: "窗口", tw: "視窗", ja: "ウィンドウ", ko: "창", fr: "Fenêtre", de: "Fenster" }
     control_not_found { en: "No control found at the cursor", zh: "光标处没有可截取的控件", tw: "游標處沒有可截取的控制項", ja: "カーソル位置にコントロールがありません", ko: "커서 위에 컨트롤이 없습니다", fr: "Aucun contrôle sous le curseur", de: "Kein Steuerelement unter dem Cursor" }
     act_pin_title { en: "Pin clipboard", zh: "贴图剪贴板", tw: "貼圖剪貼簿", ja: "クリップボードを固定", ko: "클립보드 고정", fr: "Épingler le presse-papiers", de: "Zwischenablage anheften" }
-    act_pin_desc { en: "Float the clipboard image on top", zh: "把剪贴板图片钉在屏幕最上层", tw: "把剪貼簿圖片釘在最上層", ja: "クリップボード画像を最前面に表示", ko: "클립보드 이미지를 항상 위에 표시", fr: "Afficher l'image du presse-papiers au premier plan", de: "Bild aus der Zwischenablage schwebend anzeigen" }
+    act_pin_desc { en: "Keep the clipboard image on top", zh: "把剪贴板图片钉在屏幕上继续看", tw: "把剪貼簿圖片釘在螢幕上繼續看", ja: "クリップボードの画像を最前面に固定", ko: "클립보드 이미지를 화면 위에 고정", fr: "Garder l'image du presse-papiers au premier plan", de: "Bild aus der Zwischenablage oben anheften" }
     act_long_title { en: "Scroll capture", zh: "长截图", tw: "長截圖", ja: "スクロール撮影", ko: "스크롤 캡처", fr: "Capture défilante", de: "Scroll-Aufnahme" }
-    act_long_desc { en: "Auto-scroll and stitch frames together", zh: "自动滚动并拼接多帧画面", tw: "自動捲動並拼接多幀畫面", ja: "自動スクロールしてフレームを結合", ko: "자동 스크롤 후 프레임을 이어 붙임", fr: "Défilement automatique et assemblage", de: "Automatisch scrollen und Bilder verbinden" }
+    act_long_desc { en: "For pages that do not fit one screen", zh: "一屏装不下的长页面", tw: "一屏裝不下的長頁面", ja: "1 画面に収まらない長いページ", ko: "한 화면에 담기지 않는 긴 페이지", fr: "Pour les pages qui dépassent un écran", de: "Für Seiten, die nicht auf einen Bildschirm passen" }
     act_record_title { en: "Record area", zh: "区域录屏", tw: "區域錄影", ja: "範囲を録画", ko: "영역 녹화", fr: "Enregistrer une zone", de: "Bereich aufzeichnen" }
-    act_record_desc { en: "Capture frames to MP4 or GIF", zh: "逐帧录制为 MP4 或 GIF", tw: "逐幀錄製為 MP4 或 GIF", ja: "フレームを MP4 / GIF に保存", ko: "프레임을 MP4 또는 GIF로 저장", fr: "Enregistrer en MP4 ou GIF", de: "Frames als MP4 oder GIF speichern" }
+    act_record_desc { en: "Record the action as MP4 or GIF", zh: "把操作过程录成 MP4 或 GIF", tw: "把操作過程錄成 MP4 或 GIF", ja: "操作を MP4 / GIF として録画", ko: "동작을 MP4 또는 GIF로 녹화", fr: "Enregistrer l'action en MP4 ou GIF", de: "Den Ablauf als MP4 oder GIF aufzeichnen" }
     act_save_title { en: "Save last", zh: "保存最近截图", tw: "儲存最近截圖", ja: "直前の撮影を保存", ko: "최근 캡처 저장", fr: "Enregistrer la dernière", de: "Letzte Aufnahme sichern" }
     recent_title { en: "Last capture", zh: "最近截图", tw: "最近截圖", ja: "直前の撮影", ko: "최근 캡처", fr: "Dernière capture", de: "Letzte Aufnahme" }
     recent_empty { en: "No capture yet. Press your area shortcut, then copy, pin, OCR or share.", zh: "还没有截图。按区域截图快捷键开始，然后复制、贴图、OCR 或分享。", tw: "還沒有截圖。按區域截圖快速鍵開始，然後複製、釘選、OCR 或分享。", ja: "まだ撮影がありません。ショートカットで撮影して、コピー・OCR・共有へ。", ko: "아직 캡처가 없습니다. 단축키로 캡처한 뒤 복사, 고정, OCR, 공유하세요.", fr: "Aucune capture. Utilisez le raccourci, puis copiez, épinglez, OCR ou partagez.", de: "Noch keine Aufnahme. Shortcut drücken, dann kopieren, anheften, OCR oder teilen." }
+    home_group_start { en: "Start", zh: "开始", tw: "開始", ja: "開始", ko: "시작", fr: "Démarrer", de: "Starten" }
+    home_group_tools { en: "Tools", zh: "工具", tw: "工具", ja: "ツール", ko: "도구", fr: "Outils", de: "Werkzeuge" }
+    onboard_title { en: "Your first capture in 30 seconds", zh: "30 秒完成第一次截图", tw: "30 秒完成第一次截圖", ja: "30 秒で最初のキャプチャ", ko: "30초 안에 첫 캡처", fr: "Votre première capture en 30 secondes", de: "Ihre erste Aufnahme in 30 Sekunden" }
+    onboard_step1 { en: "1. Press {key} and drag a region", zh: "1. 按 {key} 框选区域", tw: "1. 按 {key} 框選區域", ja: "1. {key} を押して範囲をドラッグ", ko: "1. {key}를 눌러 영역 드래그", fr: "1. Appuyez sur {key} puis tracez une zone", de: "1. {key} drücken und einen Bereich ziehen" }
+    onboard_step2 { en: "2. Annotate, extract text or translate", zh: "2. 标注、识别文字或翻译", tw: "2. 標註、辨識文字或翻譯", ja: "2. 注釈・文字認識・翻訳", ko: "2. 주석, 문자 인식, 번역", fr: "2. Annoter, extraire le texte ou traduire", de: "2. Annotieren, Text erkennen oder übersetzen" }
+    onboard_step3 { en: "3. Copy, save or pin it on screen", zh: "3. 复制、保存，或钉到屏幕上", tw: "3. 複製、儲存，或釘在螢幕上", ja: "3. コピー・保存・画面に固定", ko: "3. 복사, 저장 또는 화면에 고정", fr: "3. Copier, enregistrer ou épingler à l'écran", de: "3. Kopieren, speichern oder anheften" }
+    onboard_dismiss { en: "Don't show again", zh: "下次不再显示", tw: "下次不再顯示", ja: "次回から表示しない", ko: "다시 표시하지 않기", fr: "Ne plus afficher", de: "Nicht mehr anzeigen" }
+    go_settings { en: "Open settings", zh: "去设置", tw: "前往設定", ja: "設定を開く", ko: "설정 열기", fr: "Ouvrir les réglages", de: "Einstellungen öffnen" }
+    dis_ocr { en: "No OCR engine on this system", zh: "当前系统没有可用的 OCR 引擎", tw: "目前系統沒有可用的 OCR 引擎", ja: "このシステムには OCR エンジンがありません", ko: "이 시스템에는 OCR 엔진이 없습니다", fr: "Aucun moteur OCR sur ce système", de: "Keine OCR-Engine auf diesem System" }
+    dis_translate { en: "Translation needs an API key — set one in Settings", zh: "翻译服务缺少密钥，请到设置里填写", tw: "翻譯服務缺少金鑰，請到設定裡填寫", ja: "翻訳には API キーが必要です（設定で入力）", ko: "번역에는 API 키가 필요합니다(설정에서 입력)", fr: "Traduction requiert une clé API — dans Réglages", de: "Übersetzen braucht einen API-Schlüssel – in den Einstellungen" }
+    dis_upload { en: "Upload is off — turn it on in Settings → Output", zh: "上传已关闭，请在 设置 → 输出 里开启", tw: "上傳已關閉，請在 設定 → 輸出 裡開啟", ja: "アップロード無効（設定 → 出力 で有効化）", ko: "업로드 꺼짐(설정 → 출력에서 켜기)", fr: "Envoi désactivé — dans Réglages → Sortie", de: "Hochladen aus – in Einstellungen → Ausgabe an" }
+    ago_seconds { en: "{n}s ago", zh: "{n} 秒前", tw: "{n} 秒前", ja: "{n} 秒前", ko: "{n}초 전", fr: "il y a {n} s", de: "vor {n} s" }
+    ago_minutes { en: "{n} min ago", zh: "{n} 分钟前", tw: "{n} 分鐘前", ja: "{n} 分前", ko: "{n}분 전", fr: "il y a {n} min", de: "vor {n} Min." }
+    ago_hours { en: "{n} h ago", zh: "{n} 小时前", tw: "{n} 小時前", ja: "{n} 時間前", ko: "{n}시간 전", fr: "il y a {n} h", de: "vor {n} Std." }
     activity_title { en: "Running", zh: "进行中", tw: "進行中", ja: "実行中", ko: "진행 중", fr: "En cours", de: "Läuft" }
     stop_recording { en: "Stop", zh: "停止", tw: "停止", ja: "停止", ko: "중지", fr: "Arrêter", de: "Stoppen" }
     frames { en: "frames", zh: "帧", tw: "幀", ja: "フレーム", ko: "프레임", fr: "images", de: "Frames" }
@@ -330,7 +344,7 @@ strings! {
     sec_appearance { en: "Appearance", zh: "外观", tw: "外觀", ja: "外観", ko: "모양", fr: "Apparence", de: "Aussehen" }
     sec_output { en: "Output", zh: "输出", tw: "輸出", ja: "出力", ko: "출력", fr: "Sortie", de: "Ausgabe" }
     sec_hotkeys { en: "Hotkeys", zh: "快捷键", tw: "快速鍵", ja: "ショートカット", ko: "단축키", fr: "Raccourcis", de: "Tastenkürzel" }
-    sec_about { en: "Status", zh: "状态", tw: "狀態", ja: "ステータス", ko: "상태", fr: "État", de: "Status" }
+    sec_about { en: "About", zh: "关于", tw: "關於", ja: "情報", ko: "정보", fr: "À propos", de: "Über" }
     theme { en: "Theme", zh: "主题", tw: "主題", ja: "テーマ", ko: "테마", fr: "Thème", de: "Design" }
     theme_system { en: "System", zh: "跟随系统", tw: "跟隨系統", ja: "システム", ko: "시스템", fr: "Système", de: "System" }
     theme_light { en: "Light", zh: "浅色", tw: "淺色", ja: "ライト", ko: "라이트", fr: "Clair", de: "Hell" }
@@ -611,7 +625,7 @@ strings! {
     gen_open_folder { en: "Open folder", zh: "打开所在文件夹", tw: "開啟資料夾", ja: "フォルダーを開く", ko: "폴더 열기", fr: "Ouvrir le dossier", de: "Ordner öffnen" }
     tab_appearance { en: "Appearance", zh: "外观", tw: "外觀", ja: "外観", ko: "모양", fr: "Apparence", de: "Aussehen" }
     tab_output { en: "Output", zh: "输出", tw: "輸出", ja: "出力", ko: "출력", fr: "Sortie", de: "Ausgabe" }
-    tab_about { en: "Status", zh: "状态", tw: "狀態", ja: "ステータス", ko: "상태", fr: "État", de: "Status" }
+    tab_about { en: "About", zh: "关于", tw: "關於", ja: "情報", ko: "정보", fr: "À propos", de: "Über" }
     sec_background { en: "Background image", zh: "背景图片", tw: "背景圖片", ja: "背景画像", ko: "배경 이미지", fr: "Image de fond", de: "Hintergrundbild" }
     bg_none { en: "None — flat theme colour", zh: "无 — 纯色主题背景", tw: "無 — 純色主題背景", ja: "なし — 単色テーマ", ko: "없음 — 단색 테마", fr: "Aucune — couleur unie", de: "Keins — einfache Farbe" }
     bg_choose { en: "Choose image…", zh: "选择图片…", tw: "選擇圖片…", ja: "画像を選択…", ko: "이미지 선택…", fr: "Choisir une image…", de: "Bild wählen…" }
@@ -917,6 +931,7 @@ strings! {
     ov_ocr_exported { en: "Exported to", zh: "已导出到", tw: "已匯出到", ja: "書き出し先", ko: "내보낸 위치", fr: "Exporté vers", de: "Exportiert nach" }
     ov_ocr_close { en: "Close", zh: "关闭", tw: "關閉", ja: "閉じる", ko: "닫기", fr: "Fermer", de: "Schließen" }
     ov_ocr_empty { en: "No text was found in this region.", zh: "这片区域里没有识别到文字。", tw: "這片區域裡沒有辨識到文字。", ja: "この領域から文字が見つかりませんでした。", ko: "이 영역에서 텍스트를 찾지 못했습니다.", fr: "Aucun texte trouvé dans cette zone.", de: "In diesem Bereich wurde kein Text gefunden." }
+    ov_translate_hint { en: "Extract the text and translate it", zh: "提取文字并翻译", tw: "擷取文字並翻譯", ja: "文字を抽出して翻訳", ko: "텍스트를 추출해 번역", fr: "Extraire le texte et le traduire", de: "Text extrahieren und übersetzen" }
     ov_ocr_hint { en: "Recognise text in the selection", zh: "识别选区内的文字", tw: "辨識選區內的文字", ja: "選択範囲の文字を認識", ko: "선택 영역의 텍스트 인식", fr: "Reconnaître le texte de la sélection", de: "Text in der Auswahl erkennen" }
     ov_qr_hint { en: "Scan the selection for QR codes", zh: "扫描选区内的二维码", tw: "掃描選區內的二維碼", ja: "選択範囲の QR コードを読み取る", ko: "선택 영역에서 QR 코드 스캔", fr: "Analyser la sélection pour des codes QR", de: "Auswahl nach QR-Codes durchsuchen" }
     ov_qr { en: "QR", zh: "二维码", tw: "二維碼", ja: "QR", ko: "QR", fr: "QR", de: "QR" }
