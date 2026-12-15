@@ -1826,7 +1826,15 @@ pub fn action_button(
     let icon_w = 14.0;
     let pad = 8.0;
     let size = Vec2::new(galley.size().x + icon_w + pad * 2.0 + 2.0, 28.0);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    // Disabled pills must not report `clicked()`: egui merges senses with
+    // `|=`, so a later `interact(Sense::hover())` cannot take the click sense
+    // back. Pick the sense up front instead.
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(size, sense);
     let response = if enabled {
         response.on_hover_cursor(egui::CursorIcon::PointingHand)
     } else {
@@ -1904,11 +1912,7 @@ pub fn action_button(
         galley,
         text_color,
     );
-    if !enabled {
-        response.interact(Sense::hover())
-    } else {
-        response
-    }
+    response
 }
 
 /// A single numbered line in the first-run checklist.
@@ -2102,5 +2106,82 @@ mod tests {
         assert!(11.0 * (b16 / 13.5) > 18.0);
         let (b8, _) = sizes_at(8.0);
         assert!(11.0 * (b8 / 13.5) < 11.0);
+    }
+
+    /// A disabled pill must not report `clicked()`: `Response::interact` only
+    /// ORs senses together, so masking the click sense after the fact never
+    /// worked. Drives a real egui pass so the regression cannot come back.
+    #[test]
+    fn disabled_action_button_does_not_report_clicks() {
+        use egui::{Event, Modifiers, PointerButton, RawInput};
+
+        // Clicks the pill `target` (0 = disabled, 1 = enabled) and returns
+        // whether that pill reported `clicked()`.
+        fn click_pill(target: usize) -> bool {
+            let ctx = egui::Context::default();
+            let palette =
+                Palette::for_theme(egui::Theme::Dark, crate::theme::Accent::Emerald, [0; 3]);
+            let mut at: Option<egui::Pos2> = None;
+            let mut clicked = false;
+            for frame in 0..4 {
+                let events = match (frame, at) {
+                    (_, None) => Vec::new(),
+                    (2, Some(p)) => vec![
+                        Event::PointerMoved(p),
+                        Event::PointerButton {
+                            pos: p,
+                            button: PointerButton::Primary,
+                            pressed: true,
+                            modifiers: Modifiers::NONE,
+                        },
+                    ],
+                    (3, Some(p)) => vec![
+                        Event::PointerMoved(p),
+                        Event::PointerButton {
+                            pos: p,
+                            button: PointerButton::Primary,
+                            pressed: false,
+                            modifiers: Modifiers::NONE,
+                        },
+                    ],
+                    _ => Vec::new(),
+                };
+                let input = RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(400.0, 200.0),
+                    )),
+                    events,
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(input, |ui| {
+                    let disabled = action_button(
+                        ui,
+                        &palette,
+                        Icon::Globe,
+                        "Translate",
+                        false,
+                        false,
+                        "no key",
+                    );
+                    let enabled = action_button(ui, &palette, Icon::Copy, "Copy", false, true, "");
+                    let pill = if target == 0 { disabled } else { enabled };
+                    if frame == 0 {
+                        at = Some(pill.rect.center());
+                    }
+                    if frame == 3 && pill.clicked() {
+                        clicked = true;
+                    }
+                });
+                output.textures_delta.clear();
+            }
+            clicked
+        }
+
+        assert!(
+            click_pill(1),
+            "the harness must be able to click an enabled pill"
+        );
+        assert!(!click_pill(0), "a disabled pill must not report a click");
     }
 }
