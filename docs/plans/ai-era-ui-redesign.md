@@ -118,7 +118,7 @@ pub struct UiPrefs {
 ### P0（M1 目标成立的必要条件）
 
 - [x] **首屏 1 个真主动作**：`ui::hero_action` 横跨整列的实心强调色 hero 卡（大标题 + 一句话 + 快捷键徽标）；
-      「窗口截图」从 header 的 `primary_button` 降级为 tile；6 个次动作分「开始」「工具」两组，3+3 无孤卡。
+      「窗口截图」从 header 的 `primary_button` 降级为 tile；6 个次动作分「开始」「工具」两组，4+2 无孤卡。
 - [x] **去掉重复入口**：首页不再有「保存最近截图」tile（最近截图卡片的 Action Bar 已经有 Save）。
 - [x] **空状态可点**：`recent_empty` 下方直接给 `primary_button(区域截图)`；首次引导卡三步
       （① 按快捷键框选 ② 标注/识别/翻译 ③ 复制/保存/钉住）+「下次不再显示」，
