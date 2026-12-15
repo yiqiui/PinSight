@@ -5328,6 +5328,56 @@ impl PinSightApp {
         self.capture = Some(session);
     }
 
+    /// Open the last capture in the overlay editor so user can annotate/OCR/translate/upload.
+    fn edit_last(&mut self, ctx: &egui::Context) {
+        let Some(image) = self.last_image.clone() else {
+            self.toast(self.tr.tr.nothing_to_save, true);
+            return;
+        };
+        if self.capture.is_some() {
+            self.toast(self.tr.tr.capture_in_progress, true);
+            return;
+        }
+        self.park_root(ctx);
+        let img = (*image).clone();
+        let synthetic = crate::capture::MonitorInfo {
+            id: u32::MAX,
+            name: "last-edit".into(),
+            rect: crate::util::PhysRect { x: 0, y: 0, w: img.width(), h: img.height() },
+            scale: 1.0,
+            primary: false,
+        };
+        let palette = match self.config.theme {
+            ThemeMode::Light => Palette::for_theme(egui::Theme::Light, self.config.accent, self.config.accent_custom),
+            ThemeMode::Dark => Palette::for_theme(egui::Theme::Dark, self.config.accent, self.config.accent_custom),
+            ThemeMode::System => Palette::for_theme(ctx.theme(), self.config.accent, self.config.accent_custom),
+        };
+        let mut session = CaptureSession::new(synthetic, img, Intent::Copy, self.tr.tr, palette);
+        session.prefs = crate::overlay::OverlayPrefs {
+            border_width: self.config.capture_border_width,
+            mask_alpha: self.config.capture_mask_alpha,
+            mask_color: self.config.capture_mask_color,
+            anchors: self.config.capture_anchors,
+            anchor_color: self.config.capture_anchor_color,
+            crosshair: self.config.capture_crosshair,
+            hints: self.config.capture_hints,
+            esc_confirm: self.config.capture_esc_confirm,
+            double_click: self.config.capture_double_click,
+            middle_click: self.config.capture_middle_click,
+            keys: self.config.app_keys.clone(),
+            magnifier: self.config.capture_magnifier,
+            magnifier_size: self.config.capture_magnifier_size,
+            color_format: self.config.color_format,
+            translate: self.config.translate.clone(),
+            translate_proxy: crate::update::proxy_url(&self.config),
+            ocr_export_dir: self.config.save_dir.clone(),
+        };
+        session.selection = Some(crate::annotate::ImgRect::from_min_size(
+            0.0, 0.0, session.image.width() as f32, session.image.height() as f32,
+        ));
+        self.capture = Some(session);
+    }
+
     fn capture_page(&mut self, ui: &mut egui::Ui, p: &Palette) {
         let t = self.tr.tr;
         let ctx = ui.ctx().clone();
@@ -5348,6 +5398,21 @@ impl PinSightApp {
                 ui.label(egui::RichText::new(format!("1) 按 {} 截图  2) 标注/钉住  3) 复制、OCR 或分享。所有原有功能都在侧栏与热键中。", self.config.hotkeys.capture_area)).size(12.0).color(p.text_weak));
             });
             ui.add_space(10.0);
+        }
+
+        if !self.hotkeys.failures.is_empty() {
+            ui::card(ui, p, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(format!("⚠ {}", t.hotkey_warning)).size(12.5).color(p.warn));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.small_button(t.nav_settings).clicked() {
+                            self.page = Page::Settings;
+                            self.config.settings_tab = config::SettingsTab::Controls;
+                        }
+                    });
+                });
+            });
+            ui.add_space(8.0);
         }
 
         ui.horizontal(|ui| {
@@ -5372,7 +5437,7 @@ impl PinSightApp {
             .show(ui, |ui| {
                 let hk = self.config.hotkeys.clone();
                 let recording = self.record_job.is_some();
-                let specs: [(Icon, &'static str, &'static str, String, bool, TileAction); 7] = [
+                let specs: [(Icon, &'static str, &'static str, String, bool, TileAction); 6] = [
                     (
                         Icon::Crop,
                         t.act_area_title,
@@ -5388,14 +5453,6 @@ impl PinSightApp {
                         hk.capture_full.clone(),
                         false,
                         TileAction::CaptureFull,
-                    ),
-                    (
-                        Icon::Pin,
-                        t.act_pin_title,
-                        t.act_pin_desc,
-                        hk.pin_clipboard.clone(),
-                        false,
-                        TileAction::PinClipboard,
                     ),
                     (
                         Icon::Scroll,
@@ -5418,12 +5475,12 @@ impl PinSightApp {
                         TileAction::Record,
                     ),
                     (
-                        Icon::Save,
-                        t.act_save_title,
-                        t.act_save_desc,
-                        hk.save_last.clone(),
+                        Icon::Pin,
+                        t.act_pin_title,
+                        t.act_pin_desc,
+                        hk.pin_clipboard.clone(),
                         false,
-                        TileAction::SaveLast,
+                        TileAction::PinClipboard,
                     ),
                     (
                         Icon::Cursor,
@@ -5547,14 +5604,28 @@ impl PinSightApp {
                                 .color(p.text_weak),
                         );
                         if let Some(at) = self.last_capture_at {
+                            let secs = at.elapsed().as_secs();
+                            let rel = if secs < 60 { format!("· {secs}s") }
+                                else if secs < 3600 { format!("· {}m", secs / 60) }
+                                else { format!("· {}h {}m", secs / 3600, (secs % 3600) / 60) };
                             ui.label(
-                                egui::RichText::new(format!(
-                                    "· {:.0}s",
-                                    at.elapsed().as_secs_f32()
-                                ))
-                                .size(11.0)
-                                .color(p.text_weak),
+                                egui::RichText::new(rel)
+                                    .size(11.0)
+                                    .color(p.text_weak),
                             );
+                        }
+                        if let Some(path) = self.last_saved.clone() {
+                            if ui.small_button("path").on_hover_text(path.display().to_string()).clicked() {
+                                if let Ok(mut clipboard) = arboard::Clipboard::new() {
+                                    let _ = clipboard.set_text(path.display().to_string());
+                                    self.toast(self.tr.tr.copied, false);
+                                }
+                            }
+                        }
+                        if ui.small_button("×").on_hover_text(t.history_delete).clicked() {
+                            self.last_image = None;
+                            self.last_saved = None;
+                            self.last_capture_at = None;
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui::link_button(ui, p, Icon::Folder, t.open_folder).clicked() {
@@ -5586,6 +5657,9 @@ impl PinSightApp {
                             }
                             if ui::link_button(ui, p, Icon::Save, t.act_save_title).clicked() {
                                 self.save_last();
+                            }
+                            if ui::link_button(ui, p, Icon::Pencil, t.history_edit).clicked() {
+                                self.edit_last(&ctx);
                             }
                             if ui::link_button(ui, p, Icon::Copy, t.ov_copy).clicked() {
                                 self.copy_last();
