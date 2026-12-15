@@ -523,6 +523,28 @@ pub struct Config {
     // ---- translation (翻译) -----------------------------------------------
     /// Provider + target language for the OCR panel's translate button.
     pub translate: TranslatePrefs,
+    // ---- UI / onboarding (M1) --------------------------------------------
+    #[serde(default)]
+    pub ui_prefs: UiPrefs,
+}
+
+/// UI preferences for the AI-era home layout (M1). serde-defaulted for compat.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UiPrefs {
+    /// First-run onboarding hint dismissed.
+    pub onboarding_done: bool,
+    /// Enable the v2 home layout (action-first). Can be turned off to fall back.
+    pub home_layout_v2: bool,
+}
+
+impl Default for UiPrefs {
+    fn default() -> Self {
+        Self {
+            onboarding_done: false,
+            home_layout_v2: true,
+        }
+    }
 }
 
 /// Translation settings for the OCR panel.
@@ -1013,6 +1035,7 @@ impl Default for Config {
             proxy_user: String::new(),
             proxy_password: String::new(),
             translate: TranslatePrefs::default(),
+            ui_prefs: UiPrefs::default(),
         }
     }
 }

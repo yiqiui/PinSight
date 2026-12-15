@@ -5297,6 +5297,23 @@ impl PinSightApp {
         let ctx = ui.ctx().clone();
         self.page_header(ui, p, t.capture_title, t.capture_subtitle);
 
+        if self.config.ui_prefs.home_layout_v2 && !self.config.ui_prefs.onboarding_done {
+            ui::card(ui, p, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("新手 30 秒 / 30s quick start").strong().color(p.text));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.small_button("知道了 / Got it").clicked() {
+                            self.config.ui_prefs.onboarding_done = true;
+                            let _ = self.config.save();
+                        }
+                    });
+                });
+                ui.add_space(4.0);
+                ui.label(egui::RichText::new(format!("1) 按 {} 截图  2) 标注/钉住  3) 复制、OCR 或分享。所有原有功能都在侧栏与热键中。", self.config.hotkeys.capture_area)).size(12.0).color(p.text_weak));
+            });
+            ui.add_space(10.0);
+        }
+
         ui.horizontal(|ui| {
             if ui::primary_button(ui, p, t.act_window_title).clicked() {
                 self.window_picker = Some(capture::list_windows());
@@ -5467,6 +5484,12 @@ impl PinSightApp {
                 ui::card(ui, p, |ui| {
                     let Some(image) = self.last_image.clone() else {
                         ui::hint_row(ui, p, Icon::Crop, t.recent_empty);
+                        ui.add_space(6.0);
+                        ui.label(
+                            egui::RichText::new("提示：截图后可直接复制、钉到屏幕、保存或 OCR / Tip: after capture, copy, pin, save or OCR.")
+                                .size(11.0)
+                                .color(p.text_weak),
+                        );
                         return;
                     };
                     let width = ui.available_width();
@@ -5494,8 +5517,29 @@ impl PinSightApp {
                             );
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui::link_button(ui, p, Icon::Folder, t.open_folder).clicked() {
+                                if let Some(path) = self.last_saved.clone() {
+                                    crate::update::reveal(&path);
+                                } else {
+                                    let _ = std::process::Command::new("explorer")
+                                        .arg(&self.config.save_dir)
+                                        .spawn();
+                                    #[cfg(not(windows))]
+                                    {
+                                        let _ = std::process::Command::new("xdg-open")
+                                            .arg(&self.config.save_dir)
+                                            .spawn();
+                                    }
+                                }
+                            }
                             if ui::link_button(ui, p, Icon::Save, t.act_save_title).clicked() {
                                 self.save_last();
+                            }
+                            if ui::link_button(ui, p, Icon::Copy, t.ov_copy).clicked() {
+                                match crate::clipboard::copy_image(&image) {
+                                    Ok(()) => self.toast(self.tr.tr.copied, false),
+                                    Err(err) => self.toast(format!("{}: {err}", self.tr.tr.copy_failed), true),
+                                }
                             }
                             if ui::link_button(ui, p, Icon::Pin, t.ov_pin).clicked() {
                                 let image = (*image).clone();
