@@ -272,7 +272,7 @@ strings! {
 
     // ---- capture page -----------------------------------------------------
     capture_title { en: "Capture", zh: "截图", tw: "截圖", ja: "キャプチャ", ko: "캡처", fr: "Capturer", de: "Aufnehmen" }
-    capture_subtitle { en: "Pick a region, the whole screen, or start a scroll capture.", zh: "框选区域、截取全屏，或开始滚动长截图。", tw: "框選區域、截取全螢幕，或開始捲動長截圖。", ja: "範囲・全画面を撮るか、スクロール撮影を開始します。", ko: "영역이나 전체 화면을 캡처하거나 스크롤 캡처를 시작합니다.", fr: "Choisissez une zone, tout l'écran, ou lancez une capture défilante.", de: "Bereich, ganzen Bildschirm oder Scroll-Aufnahme starten." }
+    capture_subtitle { en: "Capture anything, then copy, pin, OCR or share in one flow.", zh: "截取任意内容，然后复制、贴图、OCR 或分享，一步到位。", tw: "擷取任意內容，然後複製、釘選、OCR 或分享，一步到位。", ja: "何でもキャプチャして、コピー・ピン留め・OCR・共有まで一連で。", ko: "무엇이든 캡처한 뒤 복사, 고정, OCR, 공유까지 한 번에.", fr: "Capturez, puis copiez, épinglez, OCR ou partagez en un seul flux.", de: "Aufnehmen und dann kopieren, anheften, OCR oder teilen – in einem Fluss." }
     act_area_title { en: "Capture area", zh: "区域截图", tw: "區域截圖", ja: "範囲を撮影", ko: "영역 캡처", fr: "Capturer une zone", de: "Bereich aufnehmen" }
     act_area_desc { en: "Freeze the screen and drag a selection", zh: "冻结屏幕后拖拽框选", tw: "凍結螢幕後拖曳框選", ja: "画面を固定して範囲を選択", ko: "화면을 고정하고 영역을 선택", fr: "Figer l'écran puis sélectionner", de: "Bildschirm einfrieren und auswählen" }
     act_window_title { en: "Capture window", zh: "窗口截图", tw: "視窗截圖", ja: "ウィンドウを撮影", ko: "창 캡처", fr: "Capturer une fenêtre", de: "Fenster aufnehmen" }
@@ -298,7 +298,7 @@ strings! {
     act_save_title { en: "Save last", zh: "保存最近截图", tw: "儲存最近截圖", ja: "直前の撮影を保存", ko: "최근 캡처 저장", fr: "Enregistrer la dernière", de: "Letzte Aufnahme sichern" }
     act_save_desc { en: "Write the last capture to disk", zh: "把最近一次截图写入磁盘", tw: "把最近一次截圖寫入磁碟", ja: "直前の撮影をファイルに保存", ko: "최근 캡처를 파일로 저장", fr: "Écrire la dernière capture sur le disque", de: "Letzte Aufnahme auf der Festplatte speichern" }
     recent_title { en: "Last capture", zh: "最近截图", tw: "最近截圖", ja: "直前の撮影", ko: "최근 캡처", fr: "Dernière capture", de: "Letzte Aufnahme" }
-    recent_empty { en: "Nothing captured yet. Press the area shortcut to begin.", zh: "还没有截图。按区域截图快捷键开始。", tw: "還沒有截圖。按區域截圖快速鍵開始。", ja: "まだ撮影がありません。範囲撮影のショートカットで開始します。", ko: "아직 캡처가 없습니다. 영역 캡처 단축키로 시작하세요.", fr: "Aucune capture pour l'instant. Utilisez le raccourci de zone.", de: "Noch nichts aufgenommen. Bereichs-Shortcut drücken." }
+    recent_empty { en: "No capture yet. Press your area shortcut, then copy, pin, OCR or share.", zh: "还没有截图。按区域截图快捷键开始，然后复制、贴图、OCR 或分享。", tw: "還沒有截圖。按區域截圖快速鍵開始，然後複製、釘選、OCR 或分享。", ja: "まだ撮影がありません。ショートカットで撮影して、コピー・OCR・共有へ。", ko: "아직 캡처가 없습니다. 단축키로 캡처한 뒤 복사, 고정, OCR, 공유하세요.", fr: "Aucune capture. Utilisez le raccourci, puis copiez, épinglez, OCR ou partagez.", de: "Noch keine Aufnahme. Shortcut drücken, dann kopieren, anheften, OCR oder teilen." }
     activity_title { en: "Running", zh: "进行中", tw: "進行中", ja: "実行中", ko: "진행 중", fr: "En cours", de: "Läuft" }
     stop_recording { en: "Stop", zh: "停止", tw: "停止", ja: "停止", ko: "중지", fr: "Arrêter", de: "Stoppen" }
     frames { en: "frames", zh: "帧", tw: "幀", ja: "フレーム", ko: "프레임", fr: "images", de: "Frames" }
