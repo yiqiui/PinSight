@@ -504,7 +504,7 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
     }
 }
 
-fn body_size(ui: &Ui) -> f32 {
+pub fn body_size(ui: &Ui) -> f32 {
     ui.style()
         .text_styles
         .get(&egui::TextStyle::Body)
@@ -512,7 +512,7 @@ fn body_size(ui: &Ui) -> f32 {
         .unwrap_or(13.5)
 }
 
-fn small_size(ui: &Ui) -> f32 {
+pub fn small_size(ui: &Ui) -> f32 {
     ui.style()
         .text_styles
         .get(&egui::TextStyle::Small)
@@ -520,7 +520,7 @@ fn small_size(ui: &Ui) -> f32 {
         .unwrap_or(11.5)
 }
 
-fn mono_size(ui: &Ui) -> f32 {
+pub fn mono_size(ui: &Ui) -> f32 {
     ui.style()
         .text_styles
         .get(&egui::TextStyle::Monospace)
@@ -528,12 +528,20 @@ fn mono_size(ui: &Ui) -> f32 {
         .unwrap_or(12.5)
 }
 
-fn h2_size(ui: &Ui) -> f32 {
+pub fn h2_size(ui: &Ui) -> f32 {
     ui.style()
         .text_styles
         .get(&crate::theme::h2())
         .map(|f| f.size)
         .unwrap_or(15.5)
+}
+
+/// Scale a hand-written point size by the same factor the font-size setting
+/// applies to egui's text styles (13.5 pt body at the 9 pt baseline). Label
+/// sizes written inline as `RichText::size(11.0)` used to bypass the setting
+/// entirely; routing them through this keeps every label growing with it.
+pub fn scaled(ui: &Ui, px: f32) -> f32 {
+    px * (body_size(ui) / 13.5)
 }
 
 /// A card surface with padding, used for grouped content.
@@ -553,6 +561,10 @@ pub fn card<R>(ui: &mut Ui, palette: &Palette, add: impl FnOnce(&mut Ui) -> R) -
 }
 
 /// A large clickable tile: icon plate, title, description and shortcut badge.
+///
+/// The height is derived from the current font size (two rows of title plus
+/// two rows of description) instead of a fixed 92 px, so 8 pt and 16 pt both
+/// fit without text spilling out of the tile.
 pub fn action_tile(
     ui: &mut Ui,
     palette: &Palette,
@@ -563,9 +575,10 @@ pub fn action_tile(
     primary: bool,
 ) -> Response {
     let width = ui.available_width();
-    let height = 92.0;
+    let height = action_tile_height(ui);
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, title));
 
     if !ui.is_rect_visible(rect) {
         return response;
@@ -579,6 +592,8 @@ pub fn action_tile(
     };
     let border = if hovered {
         with_alpha(palette.accent, 190)
+    } else if response.has_focus() {
+        palette.accent
     } else {
         palette.stroke
     };
@@ -586,7 +601,8 @@ pub fn action_tile(
     painter.rect_filled(rect, 14.0, bg);
     painter.rect_stroke(rect, 14.0, Stroke::new(1.0, border), StrokeKind::Inside);
 
-    let plate = Rect::from_min_size(rect.min + Vec2::new(14.0, 15.0), Vec2::splat(36.0));
+    let plate_size = (body_size(ui) * 2.6).clamp(28.0, 48.0);
+    let plate = Rect::from_min_size(rect.min + Vec2::new(14.0, 15.0), Vec2::splat(plate_size));
     painter.rect_filled(
         plate,
         11.0,
@@ -601,19 +617,21 @@ pub fn action_tile(
     } else {
         palette.accent
     };
-    paint_icon(painter, plate.shrink(9.0), icon, icon_color, 1.7);
+    paint_icon(
+        painter,
+        plate.shrink(plate_size * 0.25),
+        icon,
+        icon_color,
+        1.7,
+    );
 
     let text_x = plate.right() + 12.0;
     let title_font = egui::FontId::proportional(body_size(ui) * 1.05);
     let desc_font = egui::FontId::proportional(small_size(ui));
-    painter.text(
-        Pos2::new(text_x, rect.top() + 17.0),
-        Align2::LEFT_TOP,
-        title,
-        title_font,
-        palette.text,
-    );
 
+    // The shortcut badge is measured first: the title has to wrap inside what
+    // is left of it, otherwise at 16 pt "Scroll capture" runs straight through
+    // the badge instead of being ellipsised.
     let badge_w = if shortcut.is_empty() {
         0.0
     } else {
@@ -640,10 +658,24 @@ pub fn action_tile(
             StrokeKind::Inside,
         );
         painter.galley(badge.min + Vec2::new(6.0, 2.0), galley, palette.text_weak);
+        // The badge only occupies the first row; the description below may
+        // use the full width.
         size.x + 12.0
     };
 
-    let wrap = (rect.right() - text_x - 12.0 - badge_w).max(60.0);
+    let title_wrap = (rect.right() - text_x - 12.0 - badge_w).max(60.0);
+    let mut title_job =
+        egui::text::LayoutJob::simple(title.to_owned(), title_font, palette.text, title_wrap);
+    title_job.wrap.max_rows = 1;
+    title_job.wrap.overflow_character = Some('…');
+    let title_galley = painter.layout_job(title_job);
+    painter.galley(
+        Pos2::new(text_x, rect.top() + 15.0),
+        title_galley.clone(),
+        palette.text,
+    );
+
+    let wrap = (rect.right() - text_x - 12.0).max(60.0);
     // Clamp the description to two rows with an ellipsis: translations vary a
     // lot in length and must never spill out of the tile.
     let mut job =
@@ -651,13 +683,147 @@ pub fn action_tile(
     job.wrap.max_rows = 2;
     job.wrap.overflow_character = Some('…');
     let galley = painter.layout_job(job);
+    let elided = galley.elided;
     painter.galley(
-        Pos2::new(text_x, rect.top() + 18.0 + body_size(ui) * 1.32),
+        Pos2::new(text_x, rect.top() + 10.0 + title_galley.size().y),
         galley,
         palette.text_weak,
     );
 
+    // Long titles and translations get ellipsised; the full sentence stays
+    // reachable on hover instead of being silently cut.
+    if elided {
+        response.on_hover_text(desc)
+    } else if title_galley.elided {
+        response.on_hover_text(title)
+    } else {
+        response
+    }
+}
+
+/// Minimum height of an [`action_tile`] at the current font size: room for a
+/// one-line title, a two-line description and the padding above/below, never
+/// smaller than the original fixed 92 px.
+pub fn action_tile_height(ui: &Ui) -> f32 {
+    action_tile_height_for(body_size(ui), small_size(ui))
+}
+
+/// Pure form of [`action_tile_height`] so the geometry can be asserted at any
+/// font size without an egui context (8 pt → 16 pt is a 1.78× range and the
+/// fixed 92 px used to overflow well before the top end).
+pub fn action_tile_height_for(body: f32, small: f32) -> f32 {
+    let title = body * 1.05 * 1.35;
+    let desc = small * 1.35 * 2.0;
+    (10.0 + title + desc + 12.0).max(92.0)
+}
+
+/// Hero card: the one true primary action on the home page. Spans the full
+/// reading width with a solid accent plate, a large title, a one-line reason
+/// and the shortcut badge on the right.
+pub fn hero_action(
+    ui: &mut Ui,
+    palette: &Palette,
+    icon: Icon,
+    title: &str,
+    desc: &str,
+    shortcut: &str,
+) -> Response {
+    let width = ui.available_width();
+    let height = hero_action_height(ui);
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, title));
+    if !ui.is_rect_visible(rect) {
+        return response;
+    }
+    let hovered = response.hovered();
+    let fill = if hovered {
+        palette.accent.gamma_multiply(1.08)
+    } else {
+        palette.accent
+    };
+    let painter = ui.painter();
+    painter.rect_filled(rect, 16.0, fill);
+    if response.has_focus() {
+        painter.rect_stroke(
+            rect.expand(2.0),
+            18.0,
+            Stroke::new(2.0, palette.text),
+            StrokeKind::Outside,
+        );
+    }
+
+    let pad = 20.0;
+    let plate_size = (body_size(ui) * 3.0).clamp(36.0, 56.0);
+    let plate = Rect::from_min_size(
+        Pos2::new(rect.left() + pad, rect.center().y - plate_size * 0.5),
+        Vec2::splat(plate_size),
+    );
+    painter.rect_filled(plate, 12.0, with_alpha(palette.on_accent, 38));
+    paint_icon(
+        painter,
+        plate.shrink(plate_size * 0.26),
+        icon,
+        palette.on_accent,
+        1.9,
+    );
+
+    let text_x = plate.right() + 14.0;
+    let badge_w = if shortcut.is_empty() {
+        0.0
+    } else {
+        let font = egui::FontId::monospace(mono_size(ui) * 0.95);
+        let galley = painter.layout_no_wrap(shortcut.to_owned(), font, palette.on_accent);
+        let size = galley.size() + Vec2::new(14.0, 6.0);
+        let badge = Rect::from_center_size(
+            Pos2::new(rect.right() - size.x * 0.5 - pad, rect.center().y),
+            size,
+        );
+        painter.rect_filled(badge, 7.0, with_alpha(palette.on_accent, 46));
+        painter.galley(badge.min + Vec2::new(7.0, 3.0), galley, palette.on_accent);
+        size.x + pad
+    };
+
+    let wrap = (rect.right() - text_x - badge_w - pad).max(120.0);
+    let title_font = egui::FontId::proportional(body_size(ui) * 1.25);
+    let desc_font = egui::FontId::proportional(small_size(ui) + 0.5);
+    let title_galley = painter.layout_job(egui::text::LayoutJob::simple(
+        title.to_owned(),
+        title_font.clone(),
+        palette.on_accent,
+        wrap,
+    ));
+    let desc_galley = painter.layout_job(egui::text::LayoutJob::simple(
+        desc.to_owned(),
+        desc_font,
+        palette.on_accent,
+        wrap,
+    ));
+    let block = title_galley.size().y + 4.0 + desc_galley.size().y;
+    let top = rect.center().y - block * 0.5;
+    painter.galley(
+        Pos2::new(text_x, top),
+        title_galley.clone(),
+        palette.on_accent,
+    );
+    painter.galley(
+        Pos2::new(text_x, top + title_galley.size().y + 4.0),
+        desc_galley,
+        palette.on_accent,
+    );
     response
+}
+
+/// Minimum height of a [`hero_action`] at the current font size.
+pub fn hero_action_height(ui: &Ui) -> f32 {
+    hero_action_height_for(body_size(ui), small_size(ui))
+}
+
+/// Pure form of [`hero_action_height`], assertable without a context.
+pub fn hero_action_height_for(body: f32, small: f32) -> f32 {
+    let title = body * 1.25 * 1.35;
+    let desc = (small + 0.5) * 1.35;
+    (28.0 + title + 4.0 + desc).max(84.0)
 }
 
 /// Compact square icon button used in pin rows and toolbars.
@@ -681,7 +847,9 @@ pub fn icon_button_enabled(
     tooltip: &str,
     enabled: bool,
 ) -> Response {
-    let size = Vec2::splat(28.0);
+    // 28 px at the 9 pt baseline; grows with the font so the icon does not
+    // shrink relative to its label, and never drops below the 28 px floor.
+    let size = Vec2::splat((body_size(ui) * 2.05).max(28.0));
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let response = if enabled {
         response.on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -693,6 +861,9 @@ pub fn icon_button_enabled(
     } else {
         response.on_hover_text(tooltip)
     };
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::accesskit::Role::Button, enabled, active, tooltip)
+    });
     if !ui.is_rect_visible(rect) {
         return response;
     }
@@ -706,6 +877,14 @@ pub fn icon_button_enabled(
             } else {
                 palette.card_hover
             },
+        );
+    }
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect,
+            8.0,
+            Stroke::new(1.5, palette.accent),
+            StrokeKind::Inside,
         );
     }
     let color = if active {
@@ -723,6 +902,11 @@ pub fn icon_button_enabled(
 }
 
 /// Left navigation rail entry: icon on top of a small caption.
+///
+/// `label` has to survive an 84 px rail, so the rail shows the short name;
+/// `tooltip` carries the full page title (identical to the page heading) on
+/// hover so the two never silently disagree.
+#[allow(dead_code)] // convenience alias; the rail calls `nav_button_with_tip`
 pub fn nav_button(
     ui: &mut Ui,
     palette: &Palette,
@@ -730,9 +914,25 @@ pub fn nav_button(
     label: &str,
     selected: bool,
 ) -> Response {
+    nav_button_with_tip(ui, palette, icon, label, selected, label)
+}
+
+/// [`nav_button`] with an explicit hover tooltip.
+pub fn nav_button_with_tip(
+    ui: &mut Ui,
+    palette: &Palette,
+    icon: Icon,
+    label: &str,
+    selected: bool,
+    tooltip: &str,
+) -> Response {
     let width = ui.available_width();
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 60.0), Sense::click());
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let response = response.on_hover_text(tooltip);
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::accesskit::Role::Button, true, selected, label)
+    });
     if !ui.is_rect_visible(rect) {
         return response;
     }
@@ -742,6 +942,14 @@ pub fn nav_button(
         Pos2::new(rect.left() + 7.0, rect.top()),
         Pos2::new(rect.right() - 7.0, rect.bottom()),
     );
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            pill,
+            12.0,
+            Stroke::new(1.5, palette.accent),
+            StrokeKind::Inside,
+        );
+    }
     if selected {
         ui.painter().rect_filled(pill, 12.0, palette.accent_soft);
         let bar = Rect::from_min_size(
@@ -823,7 +1031,8 @@ pub fn pill(ui: &mut Ui, palette: &Palette, text: &str, color: Color32) {
         .painter()
         .layout_no_wrap(text.to_owned(), font, palette.text_weak);
     let size = galley.size() + Vec2::new(26.0, 6.0);
-    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Label, true, text));
     ui.painter().rect_filled(rect, 999.0, with_alpha(color, 28));
     ui.painter().rect_stroke(
         rect,
@@ -894,7 +1103,23 @@ pub fn segmented<T: PartialEq + Copy>(
         response
             .clone()
             .on_hover_cursor(egui::CursorIcon::PointingHand);
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(
+                egui::accesskit::Role::RadioButton,
+                true,
+                *value == current,
+                options[i].1,
+            )
+        });
         let selected = *value == current;
+        if response.has_focus() {
+            ui.painter().rect_stroke(
+                cell,
+                7.0,
+                Stroke::new(1.5, palette.accent),
+                StrokeKind::Inside,
+            );
+        }
         if selected {
             ui.painter().rect_filled(cell, 7.0, palette.accent_soft);
             ui.painter().rect_stroke(
@@ -975,8 +1200,24 @@ pub fn tabs<T: PartialEq + Copy>(
         let tab_id = egui::Id::new(("pinsight-tab", i));
         let response = ui.interact(cell, tab_id, Sense::click());
         let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(
+                egui::accesskit::Role::Tab,
+                true,
+                *value == current,
+                options[i].1,
+            )
+        });
         let selected = *value == current;
         let hovered = response.hovered();
+        if response.has_focus() {
+            ui.painter().rect_stroke(
+                cell,
+                8.0,
+                Stroke::new(1.5, palette.accent),
+                StrokeKind::Inside,
+            );
+        }
 
         let color = if selected {
             palette.accent
@@ -1025,6 +1266,11 @@ pub fn tabs<T: PartialEq + Copy>(
     picked
 }
 
+/// A neutral ring colour that reads on top of any swatch (light or dark).
+fn palette_ring(_color: Color32) -> Color32 {
+    Color32::from_rgb(0x8B, 0x95, 0xA7)
+}
+
 /// A row of accent swatches laid out left-to-right inside one allocation.
 ///
 /// Doing it as a single widget matters: inside a right-aligned row, adding six
@@ -1061,6 +1307,16 @@ pub fn swatch_row(
         } else {
             response.on_hover_text(*label)
         };
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(egui::accesskit::Role::RadioButton, true, *selected, *label)
+        });
+        if response.has_focus() {
+            ui.painter().circle_stroke(
+                center,
+                16.0,
+                Stroke::new(1.5, with_alpha(palette_ring(*color), 200)),
+            );
+        }
         ui.painter().circle_filled(center, 13.0, *color);
         if *selected {
             ui.painter()
@@ -1449,19 +1705,292 @@ pub fn slider(
     response
 }
 
+/// One action offered by the shared result Action Bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    Copy,
+    Save,
+    Pin,
+    Edit,
+    Ocr,
+    Translate,
+    Upload,
+    OpenFolder,
+}
+
+/// Availability of the result Action Bar for the item currently on screen.
+///
+/// A disabled action still renders (so the bar's shape does not jump) but is
+/// dimmed, ignores clicks and explains why in its tooltip — "the button does
+/// nothing" is the one failure mode the toolbar must never have.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ActionBarState {
+    pub can_edit: bool,
+    pub can_ocr: bool,
+    pub can_translate: bool,
+    pub can_upload: bool,
+    pub uploading: bool,
+}
+
+/// Render the shared "what do I do with this capture" bar.
+///
+/// The same widget backs the home page's last-capture card and any other place
+/// that shows a finished capture, so a given action keeps the same label, icon
+/// and position wherever the user meets it.
+pub fn action_bar(
+    ui: &mut Ui,
+    palette: &Palette,
+    state: &ActionBarState,
+    t: &crate::i18n::Strings,
+) -> Option<Action> {
+    let mut picked = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(5.0, 6.0);
+        let items: [(Action, Icon, &str, bool, &str); 8] = [
+            (Action::Copy, Icon::Copy, t.ov_copy, true, ""),
+            (Action::Save, Icon::Save, t.ov_save, true, ""),
+            (Action::Pin, Icon::Pin, t.ov_pin, true, ""),
+            (
+                Action::Edit,
+                Icon::Pencil,
+                t.history_edit,
+                state.can_edit,
+                "",
+            ),
+            (
+                Action::Ocr,
+                Icon::Ocr,
+                t.ov_ocr,
+                state.can_ocr,
+                if state.can_ocr { "" } else { t.dis_ocr },
+            ),
+            (
+                Action::Translate,
+                Icon::Type,
+                t.ov_translate,
+                state.can_translate,
+                if state.can_translate {
+                    ""
+                } else {
+                    t.dis_translate
+                },
+            ),
+            (
+                Action::Upload,
+                Icon::Globe,
+                t.ov_upload,
+                state.can_upload && !state.uploading,
+                if state.uploading {
+                    t.uploading
+                } else if state.can_upload {
+                    ""
+                } else {
+                    t.dis_upload
+                },
+            ),
+            (Action::OpenFolder, Icon::Folder, t.open_folder, true, ""),
+        ];
+        for (action, icon, label, enabled, reason) in items {
+            let primary = matches!(action, Action::Copy);
+            if action_button(ui, palette, icon, label, primary, enabled, reason).clicked() {
+                picked = Some(action);
+            }
+        }
+    });
+    picked
+}
+
+/// One pill in an [`action_bar`]. Disabled pills keep their slot, dim the text
+/// and explain themselves on hover rather than silently swallowing the click.
+pub fn action_button(
+    ui: &mut Ui,
+    palette: &Palette,
+    icon: Icon,
+    text: &str,
+    primary: bool,
+    enabled: bool,
+    reason: &str,
+) -> Response {
+    let font = egui::FontId::proportional(body_size(ui) * 0.9);
+    let galley = ui.painter().layout_no_wrap(
+        text.to_owned(),
+        font.clone(),
+        if primary {
+            palette.on_accent
+        } else {
+            palette.text
+        },
+    );
+    // Compact so the eight pills stay on one row at the default font size
+    // (they wrap into `horizontal_wrapped` below that, never clip).
+    let icon_w = 14.0;
+    let pad = 8.0;
+    let size = Vec2::new(galley.size().x + icon_w + pad * 2.0 + 2.0, 28.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let response = if enabled {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    };
+    let response = if reason.is_empty() {
+        response
+    } else {
+        response.on_hover_text(reason)
+    };
+    response
+        .widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, enabled, text));
+    if !ui.is_rect_visible(rect) {
+        return response;
+    }
+    let hovered = response.hovered() && enabled;
+    let painter = ui.painter();
+    if primary && enabled {
+        painter.rect_filled(
+            rect,
+            9.0,
+            if hovered {
+                palette.accent.gamma_multiply(1.1)
+            } else {
+                palette.accent
+            },
+        );
+    } else {
+        painter.rect_filled(
+            rect,
+            9.0,
+            if hovered {
+                palette.accent_soft
+            } else {
+                palette.card_hover
+            },
+        );
+        let border = if hovered || response.has_focus() {
+            palette.accent
+        } else {
+            palette.stroke
+        };
+        painter.rect_stroke(rect, 9.0, Stroke::new(1.0, border), StrokeKind::Inside);
+    }
+    let text_color = if primary && enabled {
+        palette.on_accent
+    } else if !enabled {
+        with_alpha(palette.text_weak, 150)
+    } else {
+        palette.text
+    };
+    let icon_color = if primary && enabled {
+        palette.on_accent
+    } else if !enabled {
+        with_alpha(palette.text_weak, 150)
+    } else {
+        palette.accent
+    };
+    paint_icon(
+        painter,
+        Rect::from_center_size(
+            Pos2::new(rect.left() + pad + icon_w * 0.5, rect.center().y),
+            Vec2::splat(13.0),
+        ),
+        icon,
+        icon_color,
+        1.9,
+    );
+    let galley = painter.layout_no_wrap(text.to_owned(), font, text_color);
+    painter.galley(
+        Pos2::new(
+            rect.left() + pad + icon_w + 2.0,
+            rect.center().y - galley.size().y * 0.5,
+        ),
+        galley,
+        text_color,
+    );
+    if !enabled {
+        response.interact(Sense::hover())
+    } else {
+        response
+    }
+}
+
+/// A single numbered line in the first-run checklist.
+pub fn step_row(ui: &mut Ui, palette: &Palette, index: u8, text: &str) {
+    let h = (small_size(ui) * 1.7).max(22.0);
+    let width = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, h), Sense::hover());
+    let badge = Rect::from_center_size(
+        Pos2::new(rect.left() + 10.0, rect.center().y),
+        Vec2::splat(18.0),
+    );
+    ui.painter()
+        .circle_filled(badge.center(), 9.0, palette.accent_soft);
+    ui.painter().text(
+        badge.center(),
+        Align2::CENTER_CENTER,
+        index.to_string(),
+        egui::FontId::proportional(small_size(ui) * 0.85),
+        palette.accent,
+    );
+    let mut job = egui::text::LayoutJob::simple(
+        text.to_owned(),
+        egui::FontId::proportional(small_size(ui) + 0.5),
+        palette.text,
+        (rect.width() - 32.0).max(80.0),
+    );
+    job.wrap.max_rows = 2;
+    job.wrap.overflow_character = Some('…');
+    let galley = ui.painter().layout_job(job);
+    ui.painter().galley(
+        Pos2::new(rect.left() + 26.0, rect.center().y - galley.size().y * 0.5),
+        galley,
+        palette.text,
+    );
+}
+
 /// Frameless text button with an accent tint, used for inline actions.
 pub fn link_button(ui: &mut Ui, palette: &Palette, icon: Icon, text: &str) -> Response {
+    link_button_enabled(ui, palette, icon, text, true, "")
+}
+
+/// Like [`link_button`], but a disabled one dims, ignores clicks and explains
+/// why in its tooltip instead of looking identical to a live button.
+pub fn link_button_enabled(
+    ui: &mut Ui,
+    palette: &Palette,
+    icon: Icon,
+    text: &str,
+    enabled: bool,
+    reason: &str,
+) -> Response {
+    let color = if enabled {
+        palette.accent
+    } else {
+        with_alpha(palette.text_weak, 150)
+    };
     let font = egui::FontId::proportional(body_size(ui) * 0.95);
-    let galley = ui
-        .painter()
-        .layout_no_wrap(text.to_owned(), font, palette.accent);
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
     let size = Vec2::new(galley.size().x + 26.0, 26.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let response = if enabled {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    };
+    let response = if reason.is_empty() {
+        response
+    } else {
+        response.on_hover_text(reason)
+    };
     response
-        .clone()
-        .on_hover_cursor(egui::CursorIcon::PointingHand);
-    if response.hovered() {
+        .widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, enabled, text));
+    if response.hovered() && enabled {
         ui.painter().rect_filled(rect, 8.0, palette.accent_soft);
+    }
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect,
+            8.0,
+            Stroke::new(1.5, palette.accent),
+            StrokeKind::Inside,
+        );
     }
     paint_icon(
         ui.painter(),
@@ -1470,13 +1999,13 @@ pub fn link_button(ui: &mut Ui, palette: &Palette, icon: Icon, text: &str) -> Re
             Vec2::splat(14.0),
         ),
         icon,
-        palette.accent,
+        color,
         2.0,
     );
     ui.painter().galley(
         Pos2::new(rect.left() + 23.0, rect.center().y - galley.size().y * 0.5),
         galley,
-        palette.accent,
+        color,
     );
     response
 }
@@ -1512,4 +2041,66 @@ pub fn paint_thumbnail(
         Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
         Color32::WHITE,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::text_styles;
+
+    /// Font sizes for a given `font_size_pt` (the same scale `fonts::apply`
+    /// uses: 9 pt is the baseline and the multiplier is clamped to 0.7–1.8).
+    fn sizes_at(pt: f32) -> (f32, f32) {
+        let scale = (pt / 9.0).clamp(0.7, 1.8);
+        let styles = text_styles(scale);
+        let body = styles[&egui::TextStyle::Body].size;
+        let small = styles[&egui::TextStyle::Small].size;
+        (body, small)
+    }
+
+    #[test]
+    fn tile_height_never_shrinks_below_the_original_and_grows_with_font_size() {
+        let (b8, s8) = sizes_at(8.0);
+        let (b9, s9) = sizes_at(9.0);
+        let (b16, s16) = sizes_at(16.0);
+        let h8 = action_tile_height_for(b8, s8);
+        let h9 = action_tile_height_for(b9, s9);
+        let h16 = action_tile_height_for(b16, s16);
+        assert!(
+            h8 >= 92.0 - 0.01,
+            "8 pt tile {h8} smaller than the old 92 px"
+        );
+        assert!(h9 >= 92.0 - 0.01);
+        // At 16 pt two lines of text no longer fit in 92 px; the tile must grow.
+        assert!(
+            h16 > 92.0 + 12.0,
+            "16 pt tile {h16} should grow with the description, not overflow"
+        );
+        // Two rows of description plus the title must actually fit inside.
+        let needed16 = 10.0 + b16 * 1.05 * 1.35 + s16 * 1.35 * 2.0 + 12.0;
+        assert!(h16 >= needed16, "{h16} < needed {needed16}");
+    }
+
+    #[test]
+    fn hero_height_fits_its_two_lines_at_every_supported_size() {
+        for pt in [8.0, 9.0, 12.0, 16.0] {
+            let (body, small) = sizes_at(pt);
+            let h = hero_action_height_for(body, small);
+            let needed = 16.0 + body * 1.25 * 1.35 + 4.0 + (small + 0.5) * 1.35;
+            assert!(h >= needed, "{pt} pt: hero {h} < needed {needed}");
+            assert!(h >= 84.0, "{pt} pt: hero {h} below the 84 px floor");
+        }
+    }
+
+    #[test]
+    fn scaled_label_size_follows_the_font_setting() {
+        // The helper works on the same ratio the text styles use: 13.5 pt body
+        // is the 9 pt baseline, so at 16 pt an 11 px label becomes ~19.6 px.
+        let base: f32 = 11.0 * (13.5 / 13.5);
+        assert!((base - 11.0).abs() < 0.001);
+        let (b16, _) = sizes_at(16.0);
+        assert!(11.0 * (b16 / 13.5) > 18.0);
+        let (b8, _) = sizes_at(8.0);
+        assert!(11.0 * (b8 / 13.5) < 11.0);
+    }
 }

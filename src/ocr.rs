@@ -153,6 +153,34 @@ fn recognize_inner(image: RgbaImage) -> Result<Vec<OcrWord>> {
 /// NOTE: the macOS/Linux branches were written against the crate APIs but could
 /// not be compiled on this Windows build host — they are gated behind
 /// `cfg(target_os=…)` and verified separately on those platforms.
+/// Whether this machine has a usable OCR engine. The UI greys the OCR action
+/// out and explains why instead of letting the user click into an error.
+///
+/// Windows and macOS ship an engine with the OS; on Linux the Tesseract
+/// library and a language pack must be installed, which is the one case that
+/// can genuinely be missing. Probed once and cached — initialising the engine
+/// allocates real memory.
+pub fn available() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        static PROBE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *PROBE.get_or_init(|| {
+            leptess_new(&["eng".to_string()]).is_ok()
+                || std::process::Command::new("tesseract")
+                    .arg("--version")
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status()
+                    .map(|s| s.success())
+                    .unwrap_or(false)
+        })
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        cfg!(any(target_os = "windows", target_os = "macos"))
+    }
+}
+
 #[cfg(target_os = "macos")]
 pub fn recognize(image: RgbaImage) -> Result<Vec<OcrWord>> {
     recognize_apple(image)

@@ -796,3 +796,94 @@ pub fn apply(
     report.primary = primary_label;
     report
 }
+
+#[cfg(test)]
+mod tests {
+    /// Every character the i18n table can show must exist in one of the three
+    /// embedded subsets. Nothing else checks this: a new string missing from
+    /// the subsets compiles fine and turns into a tofu box at runtime.
+    #[test]
+    fn embedded_subsets_cover_every_ui_string() {
+        use ab_glyph::Font as _;
+
+        let faces: Vec<ab_glyph::FontVec> = [
+            &include_bytes!("../assets/pinsight_ui.ttf")[..],
+            &include_bytes!("../assets/pinsight_ui_ko.ttf")[..],
+            &include_bytes!("../assets/pinsight_ui_sym.ttf")[..],
+        ]
+        .iter()
+        .filter_map(|bytes| ab_glyph::FontVec::try_from_vec(bytes.to_vec()).ok())
+        .collect();
+        assert_eq!(faces.len(), 3, "embedded UI subsets failed to parse");
+        let covered = |ch: char| faces.iter().any(|f| f.glyph_id(ch).0 != 0);
+
+        // The emoji palette is drawn by egui's emoji fonts, not the UI subsets.
+        let emoji_only = [
+            '\u{1F44D}',
+            '\u{2764}',
+            '\u{FE0F}',
+            '\u{1F602}',
+            '\u{1F62E}',
+            '\u{1F622}',
+            '\u{1F621}',
+            '\u{1F525}',
+            '\u{2705}',
+            '\u{274C}',
+            '\u{2B50}',
+            '\u{1F389}',
+            '\u{2753}',
+            '\u{1F4AF}',
+            '\u{1F600}',
+            '\u{1F60D}',
+        ];
+
+        // Parse every string literal out of the i18n table: the struct has no
+        // iterator, and reading the source catches all 7 language columns at
+        // once without listing field names here.
+        let src = include_str!("i18n.rs");
+        let mut in_table = false;
+        let mut text = String::new();
+        for line in src.lines() {
+            if line.starts_with("strings! {") {
+                in_table = true;
+                continue;
+            }
+            if !in_table {
+                continue;
+            }
+            if line.starts_with('}') {
+                break;
+            }
+            let mut inside = false;
+            let mut escaped = false;
+            for ch in line.chars() {
+                if escaped {
+                    escaped = false;
+                    if inside {
+                        text.push(ch);
+                    }
+                    continue;
+                }
+                match ch {
+                    '\\' => escaped = true,
+                    '"' => inside = !inside,
+                    _ if inside => text.push(ch),
+                    _ => {}
+                }
+            }
+        }
+        assert!(text.len() > 1000, "i18n table was not parsed");
+
+        for ch in text.chars() {
+            if ch < ' ' || emoji_only.contains(&ch) {
+                continue;
+            }
+            assert!(
+                covered(ch),
+                "glyph {ch:?} (U+{:04X}) missing from the embedded UI subsets — \
+                 run `python tools/subset_ui_font.py`",
+                ch as u32
+            );
+        }
+    }
+}

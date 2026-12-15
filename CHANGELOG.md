@@ -8,6 +8,67 @@ All notable changes to PinSight are documented here. The format follows
 
 ### Added
 
+- **AI-era home (M1): capture → understand → act.** The home page now opens on a
+  single hero action ("capture a region", with its shortcut) instead of seven
+  equal tiles; the six secondary actions are grouped into "Start" and "Tools".
+  The last capture carries a shared Action Bar (copy / save / pin / edit / OCR /
+  translate / upload / open folder) whose actions keep the same label, icon and
+  position as the capture overlay's toolbar. A dismissible 3-step first-run card
+  replaces the grey empty-state line, which now also offers a clickable start
+  button. Hotkey-registration failures moved from the 26 px status bar to a
+  card above the fold that links straight to the Controls tab.
+- **Disabled actions explain themselves.** OCR, Translate and Upload render
+  dimmed with a tooltip saying why (no OCR engine / no translate key / upload is
+  off) instead of failing after the click. On the home Action Bar, OCR and
+  Translate open the editor with the scan already running (`request_ocr` /
+  `request_translate`), and the overlay's Translate pill runs OCR first when
+  there is no text yet — so either way it is one click, not two.
+  `ocr::available()` probes the engine once (Tesseract on Linux, the OS engine
+  elsewhere) and `TranslatePrefs::is_configured()` answers the same question for
+  translation.
+- **Linux system tray no longer crashes the app on first frame.** `tray-icon`
+  builds its menu through GTK, which panics with "GTK has not been initialized"
+  when nothing called `gtk::init()`; eframe/winit never does. The Linux build now
+  initialises GTK once before installing the tray (and runs tray-less instead of
+  crashing if that fails).
+- **Font-size scaling is real.** Labels that hard-coded 10–13 px (85 in
+  `app.rs`, plus `overlay.rs`, `hud.rs`, `picker.rs` and the overlay's
+  `pill_button`) now scale with the 8–16 pt setting through `ui::scaled`. Tile
+  and hero heights, icon buttons and the overlay toolbar width derive from the
+  font size instead of fixed pixels, so 16 pt no longer overflows.
+- **Accessibility groundwork.** The custom-drawn controls (tiles, hero card,
+  action pills, link buttons, icon buttons, nav buttons, tabs, segmented
+  control, swatches) publish `WidgetInfo` and draw a focus ring for keyboard
+  navigation; the overlay's colour swatches went from an 18 px to a 24 px hit
+  target. Full screen-reader coverage is not claimed (eframe is built without
+  accesskit here).
+- **Contrast is testable.** `theme::contrast_ratio` / `relative_luminance` /
+  `flatten` implement WCAG 2.x; light-theme accents, status colours and weak text
+  now clear AA (4.5:1) on cards, background and the soft accent tint (Emerald,
+  Cyan, Rose, success, warn and danger were between 3.3:1 and 4.2:1). A custom
+  accent is darkened until it clears AA and `on_accent` picks black or white by
+  contrast ratio. Tests assert all of it, and a custom-accent case pins the guard.
+- **Toasts are tiered**: success 2.5 s, error 8 s, each with a glyph as well as a
+  colour, and both can be dismissed.
+- **Tile heights and hero heights are pure functions** (`action_tile_height_for`
+  / `hero_action_height_for`) with tests at 8/9/16 pt.
+- **Glyph coverage is guarded**: a unit test reads the i18n table and asserts
+  every character exists in the embedded UI font subsets, so a missing glyph
+  fails the build instead of rendering as tofu. `tools/subset_ui_font.py` can now
+  build the Korean subset from Noto Sans CJK on Linux and always routes Hangul to
+  the Korean face.
+
+### Changed
+
+- **Task-oriented copy across 7 languages**: tagline is now "capture · understand
+  · act"; tile descriptions name the outcome instead of the mechanism; the last
+  capture's age reads "3 min ago" instead of "180s".
+- **Names line up with pages**: the settings tab that showed version/MCP/displays
+  is "About" (it was "Status"), and every rail entry now carries the full page
+  title as its tooltip so the short rail caption can never drift from the
+  heading it opens.
+- **`config.example.json`** gained `ui_prefs` (117 → 118 fields); README says 118.
+
 - **Feature-completeness pass: eight capability gaps closed.** From the
   workflow-level audit (see `docs/AUDIT_2026-11-17.md` §5):
   - **Active pins survive a restart.** On a real exit the on-screen pins are

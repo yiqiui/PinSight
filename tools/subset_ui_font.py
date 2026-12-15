@@ -45,6 +45,9 @@ FACES = [
     ("pinsight_ui_ko.ttf", r"C:\Windows\Fonts\malgun.ttf", 0),
     ("pinsight_ui_ko.ttf", "/System/Library/Fonts/AppleSDGothicNeo.ttc", 0),
     ("pinsight_ui_ko.ttf", "/usr/share/fonts/opentype/noto/NotoSansKR-Regular.otf", 0),
+    # Noto Sans CJK ships Hangul inside the same .ttc, so on a Linux box with
+    # only the CJK package the Korean subset can still be built from it.
+    ("pinsight_ui_ko.ttf", "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", 0),
     ("pinsight_ui_sym.ttf", r"C:\Windows\Fonts\msgothic.ttc", 0),
     ("pinsight_ui_sym.ttf", r"C:\Windows\Fonts\YuGothR.ttc", 0),
     ("pinsight_ui_sym.ttf", "/System/Library/Fonts/Supplemental/Arial Unicode.ttf", 0),
@@ -123,8 +126,16 @@ def main():
     # The main face goes first so Latin and CJK land there; the auxiliary faces
     # only pick up what is left.
     order = sorted(sources, key=lambda o: (o != "pinsight_ui.ttf", o))
+    def is_hangul(cp: int) -> bool:
+        return 0x1100 <= cp <= 0x11FF or 0x3130 <= cp <= 0x318F or 0xAC00 <= cp <= 0xD7AF
+
     for cp in sorted(wanted):
-        for out in order:
+        # Hangul goes to the Korean face even when the main CJK file could
+        # also render it: one shared 600 KB face is worse than a 34 KB one.
+        candidates = order
+        if is_hangul(cp) and "pinsight_ui_ko.ttf" in order:
+            candidates = ["pinsight_ui_ko.ttf"] + [o for o in order if o != "pinsight_ui_ko.ttf"]
+        for out in candidates:
             if cp in cmaps[out]:
                 assignments[out].add(cp)
                 break
