@@ -5526,7 +5526,6 @@ impl PinSightApp {
                                 self.begin_area(Intent::Record, &ctx);
                             }
                         }
-                        TileAction::SaveLast => self.save_last(),
                         TileAction::CaptureControl => self.start_pending(AreaJob::Control, &ctx),
                     }
                 }
@@ -9440,7 +9439,6 @@ enum TileAction {
     PinClipboard,
     LongShot,
     Record,
-    SaveLast,
     CaptureControl,
 }
 

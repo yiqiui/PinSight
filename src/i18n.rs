@@ -296,7 +296,6 @@ strings! {
     act_record_title { en: "Record area", zh: "区域录屏", tw: "區域錄影", ja: "範囲を録画", ko: "영역 녹화", fr: "Enregistrer une zone", de: "Bereich aufzeichnen" }
     act_record_desc { en: "Capture frames to MP4 or GIF", zh: "逐帧录制为 MP4 或 GIF", tw: "逐幀錄製為 MP4 或 GIF", ja: "フレームを MP4 / GIF に保存", ko: "프레임을 MP4 또는 GIF로 저장", fr: "Enregistrer en MP4 ou GIF", de: "Frames als MP4 oder GIF speichern" }
     act_save_title { en: "Save last", zh: "保存最近截图", tw: "儲存最近截圖", ja: "直前の撮影を保存", ko: "최근 캡처 저장", fr: "Enregistrer la dernière", de: "Letzte Aufnahme sichern" }
-    act_save_desc { en: "Write the last capture to disk", zh: "把最近一次截图写入磁盘", tw: "把最近一次截圖寫入磁碟", ja: "直前の撮影をファイルに保存", ko: "최근 캡처를 파일로 저장", fr: "Écrire la dernière capture sur le disque", de: "Letzte Aufnahme auf der Festplatte speichern" }
     recent_title { en: "Last capture", zh: "最近截图", tw: "最近截圖", ja: "直前の撮影", ko: "최근 캡처", fr: "Dernière capture", de: "Letzte Aufnahme" }
     recent_empty { en: "No capture yet. Press your area shortcut, then copy, pin, OCR or share.", zh: "还没有截图。按区域截图快捷键开始，然后复制、贴图、OCR 或分享。", tw: "還沒有截圖。按區域截圖快速鍵開始，然後複製、釘選、OCR 或分享。", ja: "まだ撮影がありません。ショートカットで撮影して、コピー・OCR・共有へ。", ko: "아직 캡처가 없습니다. 단축키로 캡처한 뒤 복사, 고정, OCR, 공유하세요.", fr: "Aucune capture. Utilisez le raccourci, puis copiez, épinglez, OCR ou partagez.", de: "Noch keine Aufnahme. Shortcut drücken, dann kopieren, anheften, OCR oder teilen." }
     activity_title { en: "Running", zh: "进行中", tw: "進行中", ja: "実行中", ko: "진행 중", fr: "En cours", de: "Läuft" }
