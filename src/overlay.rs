@@ -2005,6 +2005,9 @@ impl CaptureSession {
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                 self.ocr_words = Some(Err("OCR thread crashed".to_string()));
                 self.ocr_rx = None;
+                // Drop the queued translate intent together with the OCR job
+                // it belonged to; a later successful OCR must not fire it.
+                self.pending_translate = false;
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => {}
         }
@@ -3034,6 +3037,42 @@ fn annotation_is_visible(annotation: &Annotation) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A crashed OCR job must drop the queued translate intent with it: a
+    /// later, unrelated OCR success must not fire a translate request the user
+    /// asked for against an earlier scan.
+    #[test]
+    fn crashed_ocr_job_clears_pending_translate() {
+        let monitor = crate::capture::MonitorInfo {
+            id: u32::MAX,
+            name: "test".into(),
+            rect: crate::util::PhysRect {
+                x: 0,
+                y: 0,
+                w: 8,
+                h: 8,
+            },
+            scale: 1.0,
+            primary: false,
+        };
+        let img = RgbaImage::from_pixel(8, 8, image::Rgba([0, 0, 0, 255]));
+        let palette = Palette::for_theme(egui::Theme::Dark, crate::theme::Accent::Emerald, [0; 3]);
+        let tr = crate::i18n::Strings::get(crate::i18n::Lang::En);
+        let mut session = CaptureSession::new(monitor, img, Intent::Copy, tr, palette);
+
+        // Simulate "Translate clicked before OCR settled" + a dead worker.
+        session.pending_translate = true;
+        let (tx, rx) = std::sync::mpsc::channel::<Result<Vec<crate::ocr::OcrWord>, String>>();
+        drop(tx);
+        session.ocr_rx = Some(rx);
+        session.poll_ocr();
+
+        assert!(
+            !session.pending_translate,
+            "translate intent survived the OCR crash"
+        );
+        assert!(session.ocr_words.is_some());
+    }
 
     #[test]
     fn point_in_polygon_even_odd() {
