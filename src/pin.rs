@@ -13,6 +13,8 @@ use image::RgbaImage;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PinEvent {
     /// The user asked to copy the pin's text (a configured mouse gesture).
+    /// Only the Windows native pin window sends it.
+    #[cfg_attr(not(windows), allow(dead_code))]
     CopyText(u64),
     Close(u64),
     /// Right-click → Copy image: handled on the UI thread (clipboard).

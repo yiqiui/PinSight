@@ -54,6 +54,7 @@ pub struct ViewportPin {
 }
 
 impl ViewportPin {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         id: u64,
         image: Arc<RgbaImage>,
