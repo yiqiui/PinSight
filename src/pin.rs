@@ -532,6 +532,21 @@ mod imp {
         );
     }
 
+    /// Push a zoom/opacity/content change to screen.
+    ///
+    /// A layered pin never repaints through `WM_PAINT` — its pixels are
+    /// already composited by `UpdateLayeredWindow` — so every change must
+    /// resubmit them; a plain pin just invalidates and lets `WM_PAINT`
+    /// redraw. Skipping this after a wheel zoom is what made gesture zoom
+    /// look like it did nothing (issue #1: "贴图滚轮缩放异常").
+    unsafe fn repaint_pin(hwnd: HWND, ctx: &PinCtx) {
+        if ctx.layered {
+            let _ = apply_layered(hwnd, ctx);
+        } else {
+            let _ = InvalidateRect(Some(hwnd), None, false);
+        }
+    }
+
     /// Zoom while keeping the image point under the cursor in place.
     ///
     /// The window grows/shrinks around the cursor instead of its top-left
@@ -748,11 +763,7 @@ mod imp {
                 };
                 ctx.zoom = zoom;
                 resize_for_zoom(hwnd, ctx);
-                if ctx.layered {
-                    let _ = apply_layered(hwnd, ctx);
-                } else {
-                    let _ = InvalidateRect(Some(hwnd), None, false);
-                }
+                repaint_pin(hwnd, ctx);
             }
             IDM_ON_TOP => {
                 ctx.on_top = !ctx.on_top;
@@ -896,12 +907,20 @@ mod imp {
                     ctx.zoom = 1.0;
                     ctx.opacity = 1.0;
                     resize_for_zoom(hwnd, ctx);
+                    // Restore the uniform window alpha a plain pin may have
+                    // been left at; layered pins pick opacity up in
+                    // `apply_layered` below.
+                    if !ctx.layered {
+                        let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
+                    }
+                    repaint_pin(hwnd, ctx);
                 }
                 PinAction::Thumbnail => {
                     // Shrink to a quarter of the current size, and back.
                     let small = ctx.zoom <= 0.35;
                     ctx.zoom = if small { 1.0 } else { 0.25 };
                     resize_for_zoom(hwnd, ctx);
+                    repaint_pin(hwnd, ctx);
                 }
                 PinAction::CopyText => {
                     let _ = ctx.tx.send(PinEvent::CopyText(ctx.id));
@@ -1043,15 +1062,23 @@ mod imp {
                 LRESULT(0)
             }
             WM_MBUTTONDOWN => {
-                let close = ctx_from(hwnd)
-                    .map(|c| {
-                        pin_gesture_action(c, current_gesture_modifier(), 2, false)
-                            .map(|a| a == PinAction::Close)
-                            .unwrap_or(c.middle_close)
-                    })
-                    .unwrap_or(true);
-                if close {
-                    let _ = DestroyWindow(hwnd);
+                // A configured middle binding wins (default: Reset); only an
+                // unbound middle click falls back to the legacy
+                // "middle click closes the pin" setting.
+                match ctx_from(hwnd) {
+                    Some(ctx) => {
+                        match pin_gesture_action(ctx, current_gesture_modifier(), 2, false) {
+                            None => {
+                                if ctx.middle_close {
+                                    let _ = DestroyWindow(hwnd);
+                                }
+                            }
+                            Some(action) => run_pin_action(hwnd, ctx, action),
+                        }
+                    }
+                    None => {
+                        let _ = DestroyWindow(hwnd);
+                    }
                 }
                 LRESULT(0)
             }
@@ -1115,11 +1142,7 @@ mod imp {
                     };
                     if changed {
                         resize_for_zoom(hwnd, ctx);
-                        if ctx.layered {
-                            let _ = apply_layered(hwnd, ctx);
-                        } else {
-                            let _ = InvalidateRect(Some(hwnd), None, false);
-                        }
+                        repaint_pin(hwnd, ctx);
                     }
                 }
                 LRESULT(0)
@@ -1149,6 +1172,9 @@ mod imp {
                                     } else {
                                         resize_for_zoom(hwnd, ctx);
                                     }
+                                    // Resize alone leaves a layered pin's
+                                    // pixels stale — resubmit them.
+                                    repaint_pin(hwnd, ctx);
                                 }
                             }
                             PinAction::Opacity => {
@@ -1168,6 +1194,15 @@ mod imp {
                                 ctx.zoom = 1.0;
                                 ctx.opacity = 1.0;
                                 resize_for_zoom(hwnd, ctx);
+                                if !ctx.layered {
+                                    let _ = SetLayeredWindowAttributes(
+                                        hwnd,
+                                        COLORREF(0),
+                                        255,
+                                        LWA_ALPHA,
+                                    );
+                                }
+                                repaint_pin(hwnd, ctx);
                             }
                             _ => {}
                         }
@@ -1197,11 +1232,7 @@ mod imp {
                             } else {
                                 resize_for_zoom(hwnd, ctx);
                             }
-                            if ctx.layered {
-                                let _ = apply_layered(hwnd, ctx);
-                            } else {
-                                let _ = InvalidateRect(Some(hwnd), None, false);
-                            }
+                            repaint_pin(hwnd, ctx);
                         }
                     }
                 }
