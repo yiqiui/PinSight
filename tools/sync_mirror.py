@@ -283,7 +283,13 @@ def github_json(path: str):
 
 
 def github_releases():
-    """Published releases (oldest first) plus the tag GitHub calls latest."""
+    """Published releases (oldest first) plus the tag GitHub calls latest.
+
+    `latest` is returned as None when the API call that answers it fails, and
+    the caller then leaves CNB's own `is_latest` alone: clearing it because a
+    rate-limited request could not be made would be worse than being one run
+    late.
+    """
     try:
         rels = github_json("/releases?per_page=100")
     except urllib.error.HTTPError as err:
@@ -361,20 +367,19 @@ def mirror_releases(dry_run: bool) -> None:
             "body": rel.get("body") or "",
             "prerelease": bool(rel.get("prerelease")),
         }
-        want_latest = tag == latest
+        # Unknown latest (API hiccup) means "do not touch this flag".
+        want_latest = None if latest is None else (tag == latest)
         existing = have.get(tag)
         if existing is None:
             log(f"releases: {tag} missing on CNB -> create")
             if not dry_run:
-                existing = cnb_api(
-                    "POST",
-                    "/-/releases",
-                    {"tag_name": tag, "target_commitish": sha, "draft": False,
-                     "make_latest": "true" if want_latest else "false", **wanted},
-                )
+                payload = {"tag_name": tag, "target_commitish": sha, "draft": False, **wanted}
+                if want_latest is not None:
+                    payload["make_latest"] = "true" if want_latest else "false"
+                existing = cnb_api("POST", "/-/releases", payload)
         else:
             changed = {k: v for k, v in wanted.items() if existing.get(k) != v}
-            if bool(existing.get("is_latest")) != want_latest:
+            if want_latest is not None and bool(existing.get("is_latest")) != want_latest:
                 changed["make_latest"] = "true" if want_latest else "false"
             if changed:
                 log(f"releases: {tag} metadata differs ({', '.join(sorted(changed))}) -> patch")
