@@ -55,7 +55,7 @@ Thumbs.db
 !/tools/_repackage_portable.py
 !/tools/release_notes.py
 !/tools/record_demo.py
-# Runs in CI (`.cnb.yml` + `.github/workflows/sync-cnb.yml`), not a one-off probe.
+# Runs in CI (`.cnb.yml`), not a one-off probe.
 !/tools/sync_mirror.py
 !/tools/test_sync_mirror.py
 
