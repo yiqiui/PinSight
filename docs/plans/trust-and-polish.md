@@ -124,10 +124,14 @@ Toast 侧：`Toast` 增加 `undo: Option<ToastUndo>`，其中 `ToastUndo` 携带
 
 - `cargo fmt --all --check` 通过。
 - `cargo clippy --all-targets` 与基线**逐条 diff 为空**（无新增警告）。
-- `cargo test --all-targets`：305 passed / 1 failed —— 唯一失败是
-  `decorate::tests::watermark_text_renders_pixels`，在改前的 `main` 上同样失败
-  （本机缺少渲染 watermark 所需的系统字体），与本次改动无关；
-  `autorun::tests::upload_then_copy_link_uses_one_upload` 在 `xvfb-run` 下通过。
+- `cargo test --all-targets`：**全绿**（无失败项）。此前那两条与环境相关的失败已修：
+  - `decorate::tests::watermark_text_renders_pixels` 不是测试问题，是产品缺陷：文字着色器
+    的兜底字体只列了 Arial / Segoe UI / DejaVu / Tahoma，机器上一个都没有时
+    `resolve_path()` 返回 `None`，水印和文字标注就**静默不渲染**。现在兜底表补了
+    Liberation / FreeSans / Noto Sans / WenQuanYi，并再挂一份编译进二进制的内嵌 UI 子集
+    做最后一道；同时字体从「一个面」变成「一条链」，系统面只有拉丁字形时中文水印照样能画。
+  - `autorun::tests::upload_then_copy_link_uses_one_upload` 依赖剪贴板，无显示服务器的
+    box（CI 容器、ssh）会因 X11 报错而失败，现仅在剪贴板可用时断言「已复制」。
 - Xvfb 实跑（openbox + xdotool 驱动）逐项确认：Ctrl+1/2/3/4/5 切页、Ctrl+F 聚焦搜索、
   图库日期分组、hover 角标、删除 → Undo toast（10 s）→ 恢复「1 restored」、
   空状态卡片（中英）、设置 → 应用内快捷键的窗口快捷键列表、

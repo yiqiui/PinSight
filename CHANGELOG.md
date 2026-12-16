@@ -178,6 +178,15 @@ All notable changes to PinSight are documented here. The format follows
 
 ### Fixed
 
+- **Watermarks and text annotations no longer vanish on a box without Arial /
+  Segoe UI / DejaVu / Tahoma.** The text rasteriser only looked for those four
+  file names; when none of them was installed `resolve_path()` returned `None`
+  and the watermark was stamped with *no text on it* — silently, because a
+  missing face is not an error. The fallback list now also covers Liberation,
+  FreeSans, Noto Sans and WenQuanYi, the compiled-in UI subset closes the chain
+  as an absolute last resort, and the rasteriser now carries a *chain* of faces
+  instead of one: a Latin-only system face no longer turns a Chinese watermark
+  into tofu.
 - **CLI no longer aborts on hostile input.** `--region` width/height are now
   clamped to 16384 px (a huge value used to make the allocator abort under
   `panic=abort`), and `--filter blur:` / `rotate:` reject non-finite or
