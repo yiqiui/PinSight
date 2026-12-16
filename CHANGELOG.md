@@ -6,6 +6,8 @@ All notable changes to PinSight are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-12-16
+
 ### Added
 
 - **Deleting a capture is now undoable.** Both "delete selected" and the
@@ -178,6 +180,17 @@ All notable changes to PinSight are documented here. The format follows
 
 ### Fixed
 
+- **Global hotkeys work while the window is hidden/minimized (issue #1).**
+  Hotkey presses are now captured on the handler thread and wake the egui
+  loop, and the app drains them from the hidden-window `logic()` pass by
+  restoring a normal `ui()` frame (instead of the broken
+  `RequestPaintWhileHidden` path that has no winit event-loop context on
+  Windows). A minimized hotkey no longer sits in the channel until the window
+  is restored.
+- **Pinned-image wheel zoom repaints and middle-click respects gestures
+  (issue #1).** Layered pins now repaint through `UpdateLayeredWindow` after
+  zoom/reset/thumbnail changes, and middle-click dispatches the configured
+  gesture (default Reset) instead of being hard-coded to Close.
 - **Watermarks and text annotations no longer vanish on a box without Arial /
   Segoe UI / DejaVu / Tahoma.** The text rasteriser only looked for those four
   file names; when none of them was installed `resolve_path()` returned `None`
