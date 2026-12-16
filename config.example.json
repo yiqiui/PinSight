@@ -272,6 +272,7 @@
   },
   "ui_prefs": {
     "onboarding_done": false,
-    "home_layout_v2": true
+    "home_layout_v2": true,
+    "window_size": null
   }
 }

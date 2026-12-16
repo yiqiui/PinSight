@@ -65,6 +65,7 @@ mod startup;
 mod text_font;
 mod theme;
 mod translate;
+mod trash;
 #[cfg(windows)]
 mod tray;
 #[cfg(not(windows))]
@@ -153,10 +154,15 @@ fn main() -> eframe::Result {
 
     let (config, config_reset) = config::Config::load_detailed();
 
+    // The window size the user left is remembered (see `UiPrefs::window_size`),
+    // so a gallery-heavy session does not reopen in a window sized for the
+    // empty state. Anything out of range falls back to the default.
+    let initial_size =
+        config::restored_window_size(config.ui_prefs.window_size).unwrap_or([900.0, 660.0]);
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("PinSight")
-        .with_inner_size([900.0, 660.0])
-        .with_min_inner_size([720.0, 520.0])
+        .with_inner_size(initial_size)
+        .with_min_inner_size(config::WINDOW_MIN)
         .with_app_id("pinsight");
     if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")) {
         viewport = viewport.with_icon(std::sync::Arc::new(icon));

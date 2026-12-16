@@ -248,7 +248,12 @@ strings! {
     hist_search { en: "Search text and file names…", zh: "搜索图片文字与文件名…", tw: "搜尋圖片文字與檔名…", ja: "テキストとファイル名を検索…", ko: "텍스트와 파일명 검색…", fr: "Rechercher texte et noms…", de: "Text und Dateinamen suchen…" }
     hist_indexing { en: "Reading text: {done}/{total}", zh: "读取文字中：{done}/{total}", tw: "讀取文字中：{done}/{total}", ja: "テキスト認識中: {done}/{total}", ko: "텍스트 인식 중: {done}/{total}", fr: "Lecture du texte : {done}/{total}", de: "Texterkennung: {done}/{total}" }
     hist_no_match { en: "No captures match the search", zh: "没有匹配搜索的截图", tw: "沒有符合搜尋的截圖", ja: "検索に一致するキャプチャはありません", ko: "검색과 일치하는 캡처가 없습니다", fr: "Aucune capture ne correspond", de: "Keine Aufnahmen passen zur Suche" }
+    history_clear_search { en: "Clear search", zh: "清除搜索", tw: "清除搜尋", ja: "検索をクリア", ko: "검색 지우기", fr: "Effacer la recherche", de: "Suche zurücksetzen" }
+    drop_not_image { en: "That is not an image PinSight can open", zh: "这不是可以打开的图片", tw: "這不是可以開啟的圖片", ja: "開けないファイルです", ko: "열 수 없는 파일입니다", fr: "Ce fichier n'est pas une image exploitable", de: "Diese Datei kann nicht geöffnet werden" }
+    hist_search_short { en: "Search history", zh: "搜索历史", tw: "搜尋歷史", ja: "履歴を検索", ko: "기록 검색", fr: "Rechercher dans l'historique", de: "Verlauf durchsuchen" }
+    ctl_window_keys { en: "Window shortcuts", zh: "窗口快捷键", tw: "視窗快速鍵", ja: "ウィンドウのショートカット", ko: "창 단축키", fr: "Raccourcis de la fenêtre", de: "Fenster-Shortcuts" }
     history_empty { en: "No captures yet", zh: "还没有截图", tw: "還沒有截圖", ja: "キャプチャはまだありません", ko: "아직 캡처가 없습니다", fr: "Aucune capture pour l'instant", de: "Noch keine Aufnahmen" }
+    history_empty_hint { en: "Take a screenshot and it lands here — searchable by the text inside it.", zh: "截一张图，它就会出现在这里，还能按图片里的文字搜索。", tw: "截一張圖，它就會出現在這裡，還能依圖片裡的文字搜尋。", ja: "撮影するとここに並び、画像内の文字で検索できます。", ko: "캡처하면 여기에 쌓이고, 이미지 속 글자로 검색할 수 있습니다.", fr: "Prenez une capture : elle apparaîtra ici, cherchable par le texte qu'elle contient.", de: "Ein Screenshot landet hier — durchsuchbar über den Text darin." }
     history_pin { en: "Pin to screen", zh: "贴到屏幕", tw: "貼到螢幕", ja: "画面に固定", ko: "화면에 고정", fr: "Épingler", de: "Anheften" }
     history_edit { en: "Edit / annotate", zh: "编辑标注", tw: "編輯標註", ja: "編集・注釈", ko: "편집/주석", fr: "Modifier / annoter", de: "Bearbeiten / Annotieren" }
     history_delete { en: "Delete", zh: "删除", tw: "刪除", ja: "削除", ko: "삭제", fr: "Supprimer", de: "Löschen" }
@@ -263,6 +268,13 @@ strings! {
     history_delete_sel { en: "Delete selected", zh: "删除所选", tw: "刪除所選", ja: "選択を削除", ko: "선택 항목 삭제", fr: "Supprimer la sélection", de: "Auswahl löschen" }
     history_delete_confirm { en: "Press again to delete for good", zh: "再按一次确认删除", tw: "再按一次確認刪除", ja: "もう一度押すと完全に削除", ko: "한 번 더 누르면 완전히 삭제", fr: "Appuyez encore pour supprimer", de: "Erneut drücken zum Löschen" }
     history_deleted { en: "deleted", zh: "张已删除", tw: "張已刪除", ja: "件を削除しました", ko: "개 삭제됨", fr: "supprimés", de: "gelöscht" }
+    hist_today { en: "Today", zh: "今天", tw: "今天", ja: "今日", ko: "오늘", fr: "Aujourd'hui", de: "Heute" }
+    hist_yesterday { en: "Yesterday", zh: "昨天", tw: "昨天", ja: "昨日", ko: "어제", fr: "Hier", de: "Gestern" }
+    hist_week { en: "This week", zh: "本周", tw: "本週", ja: "今週", ko: "이번 주", fr: "Cette semaine", de: "Diese Woche" }
+    hist_month { en: "This month", zh: "本月", tw: "本月", ja: "今月", ko: "이번 달", fr: "Ce mois-ci", de: "Dieser Monat" }
+    hist_older { en: "Earlier", zh: "更早", tw: "更早", ja: "それ以前", ko: "이전", fr: "Plus ancien", de: "Älter" }
+    hist_restored { en: "restored", zh: "张已恢复", tw: "張已還原", ja: "件を復元しました", ko: "개 복원됨", fr: "restaurés", de: "wiederhergestellt" }
+    hist_restore_failed { en: "Could not restore the captures", zh: "恢复失败", tw: "還原失敗", ja: "復元できませんでした", ko: "복원하지 못했습니다", fr: "Impossible de restaurer les captures", de: "Aufnahmen konnten nicht wiederhergestellt werden" }
     history_delete_failed { en: "failed", zh: "张删除失败", tw: "張刪除失敗", ja: "件削除に失敗", ko: "개 삭제 실패", fr: "échecs", de: "fehlgeschlagen" }
     history_exported { en: "images exported to PDF", zh: "张图片已导出为 PDF", tw: "張圖片已匯出為 PDF", ja: "枚を PDF に書き出し", ko: "개 이미지 PDF 내보냄", fr: "images exportées en PDF", de: "Bilder als PDF exportiert" }
     history_export_busy { en: "A PDF export is still running", zh: "上一次 PDF 导出仍在进行中", tw: "上一次 PDF 匯出仍在進行中", ja: "前回の PDF 書き出しが進行中です", ko: "이전 PDF 내보내기가 아직 진행 중입니다", fr: "Un export PDF est encore en cours", de: "Ein PDF-Export läuft noch" }
@@ -311,6 +323,7 @@ strings! {
     ago_seconds { en: "{n}s ago", zh: "{n} 秒前", tw: "{n} 秒前", ja: "{n} 秒前", ko: "{n}초 전", fr: "il y a {n} s", de: "vor {n} s" }
     ago_minutes { en: "{n} min ago", zh: "{n} 分钟前", tw: "{n} 分鐘前", ja: "{n} 分前", ko: "{n}분 전", fr: "il y a {n} min", de: "vor {n} Min." }
     ago_hours { en: "{n} h ago", zh: "{n} 小时前", tw: "{n} 小時前", ja: "{n} 時間前", ko: "{n}시간 전", fr: "il y a {n} h", de: "vor {n} Std." }
+    ago_days { en: "{n} d ago", zh: "{n} 天前", tw: "{n} 天前", ja: "{n} 日前", ko: "{n}일 전", fr: "il y a {n} j", de: "vor {n} Tagen" }
     activity_title { en: "Running", zh: "进行中", tw: "進行中", ja: "実行中", ko: "진행 중", fr: "En cours", de: "Läuft" }
     stop_recording { en: "Stop", zh: "停止", tw: "停止", ja: "停止", ko: "중지", fr: "Arrêter", de: "Stoppen" }
     frames { en: "frames", zh: "帧", tw: "幀", ja: "フレーム", ko: "프레임", fr: "images", de: "Frames" }
@@ -832,6 +845,8 @@ strings! {
     clipboard_pinned { en: "Clipboard image pinned", zh: "剪贴板图片已贴图", tw: "剪貼簿圖片已貼圖", ja: "クリップボード画像を固定しました", ko: "클립보드 이미지를 고정했습니다", fr: "Image du presse-papiers épinglée", de: "Bild aus der Zwischenablage angeheftet" }
     clipboard_no_image { en: "The clipboard has no image", zh: "剪贴板里没有图片", tw: "剪貼簿裡沒有圖片", ja: "クリップボードに画像がありません", ko: "클립보드에 이미지가 없습니다", fr: "Le presse-papiers ne contient aucune image", de: "Die Zwischenablage enthält kein Bild" }
     copied { en: "Copied to clipboard", zh: "已复制到剪贴板", tw: "已複製到剪貼簿", ja: "クリップボードにコピーしました", ko: "클립보드에 복사했습니다", fr: "Copié dans le presse-papiers", de: "In die Zwischenablage kopiert" }
+    copy_path { en: "Copy path", zh: "复制路径", tw: "複製路徑", ja: "パスをコピー", ko: "경로 복사", fr: "Copier le chemin", de: "Pfad kopieren" }
+    hist_dismiss { en: "Dismiss", zh: "忽略", tw: "忽略", ja: "閉じる", ko: "닫기", fr: "Écarter", de: "Verwerfen" }
     uploading { en: "Uploading…", zh: "上传中…", tw: "上傳中…", ja: "アップロード中…", ko: "업로드 중…", fr: "Envoi…", de: "Lade hoch…" }
     uploaded { en: "Uploaded — link copied", zh: "已上传，链接已复制", tw: "已上傳，連結已複製", ja: "アップロード完了、リンクをコピーしました", ko: "업로드 완료, 링크 복사됨", fr: "Envoyé — lien copié", de: "Hochgeladen — Link kopiert" }
     upload_failed { en: "Upload failed", zh: "上传失败", tw: "上傳失敗", ja: "アップロード失敗", ko: "업로드 실패", fr: "Échec de l'envoi", de: "Hochladen fehlgeschlagen" }
