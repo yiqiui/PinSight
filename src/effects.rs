@@ -11,6 +11,11 @@
 //! [`ActiveClicks`] is the runtime helper that remembers recent clicks and
 //! paints their ripples for the duration of a short animation window.
 
+// Composited by the Windows recorder only (see `record.rs`), but kept as pure
+// image math so it is unit-tested on every platform. Dead-code analysis cannot
+// see the Windows-only callers, hence the module-wide allow off Windows.
+#![cfg_attr(not(windows), allow(dead_code))]
+
 use image::RgbaImage;
 use std::time::{Duration, Instant};
 

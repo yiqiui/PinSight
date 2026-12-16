@@ -200,12 +200,18 @@ pub struct RecordOptions {
     /// Pre-recording countdown seconds.
     pub countdown: u32,
     /// Draw a highlight ring around the cursor and expanding ripples on clicks.
+    /// Composited by the Windows recorder only, so the fields below are read
+    /// there and nowhere else.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub cursor_effects: bool,
     /// Colour of the cursor highlight ring, RGB.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub cursor_highlight_color: [u8; 3],
     /// Colour of the click ripple, RGB.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub cursor_click_color: [u8; 3],
     /// Radius (px) of the cursor highlight ring.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub cursor_ring_radius: u32,
     /// Optional watermark burned into every frame. Shares the screenshot
     /// decoration settings, so a user who set one gets it on video too.
@@ -451,6 +457,9 @@ fn run(
             }
         }
         let tick = Instant::now();
+        // `mut` is only taken on Windows, where the cursor effects below
+        // composite into this frame.
+        #[cfg_attr(not(windows), allow(unused_mut))]
         let mut image = match mon.capture_region(rx, ry, rw, rh) {
             Ok(image) => image,
             Err(err) => {

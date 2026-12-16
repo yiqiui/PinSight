@@ -11,6 +11,10 @@
 //! currently driven in, and `RGB_FULL_G2084_NONE_P2020` (PQ / BT.2020) is the
 //! signature of advanced colour being on.
 
+// HDR detection is a DXGI query: on other platforms `hdr_rects()` returns an
+// empty list, so the cache and the enumerator have no callers there.
+#![cfg_attr(not(windows), allow(dead_code))]
+
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
