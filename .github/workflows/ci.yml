@@ -4,8 +4,8 @@ on:
   push:
     branches: [main]
   pull_request:
-  # The sync workflow dispatches this explicitly: a commit that reached GitHub
-  # from CNB via GITHUB_TOKEN does not fire `on: push`.
+  # Manual runs. Commits arriving from CNB are pushed with a PAT, which does
+  # fire `on: push` - so they reach this workflow on their own.
   workflow_dispatch:
 
 env:
