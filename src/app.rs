@@ -617,6 +617,10 @@ impl PinSightApp {
             tracing::warn!(%err, "could not create output folder");
         }
         let mut hotkeys = Hotkeys::register(&config.hotkeys, &config.pin_groups);
+        // Make hotkey presses wake the UI loop themselves: without this, a
+        // press while the window is idle/occluded/minimized waits for the next
+        // frame that may never come (issue #1).
+        crate::hotkeys::install_wake(cc.egui_ctx.clone());
         // Honour "hotkeys disabled" from the last session: registering above
         // succeeds regardless, so release them again when the user turned the
         // feature off.
@@ -10651,6 +10655,41 @@ impl eframe::App for PinSightApp {
             .collect();
         if let Err(err) = crate::pin_restore::save(&self.config.save_dir, &pins) {
             tracing::warn!(%err, "could not save pins for the next launch");
+        }
+    }
+
+    /// eframe calls this instead of `ui()` while the window is hidden or
+    /// minimized: no paint pass runs there, so without it hotkey presses,
+    /// tray clicks and background jobs would stall until the user restores
+    /// the window (issue #1: "后台状态下按截图快捷键没反应").
+    ///
+    /// We must NOT use `RequestPaintWhileHidden` here: on Windows eframe
+    /// paints that pass from a path with no winit event-loop context, which
+    /// makes immediate-viewport creation (the capture overlay) panic. Instead
+    /// we restore the window and let the next normal `ui()` pass handle the
+    /// action, while keeping tray/job polling alive in the background.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if crate::hotkeys::has_pending() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.request_repaint();
+            return;
+        }
+
+        let had_pending = self.pending_area.is_some() || self.capture.is_some();
+        self.poll_tray(ctx);
+        self.poll_jobs(ctx);
+
+        // A tray action may have started a capture (pending_area/capture) that
+        // needs the normal ui() pass to show the overlay.
+        let needs_ui = (!had_pending && (self.pending_area.is_some() || self.capture.is_some()))
+            || self.window_picker.is_some();
+        if needs_ui {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.request_repaint();
+        } else {
+            ctx.request_repaint_after(Duration::from_millis(100));
         }
     }
 

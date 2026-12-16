@@ -1841,7 +1841,7 @@ impl CaptureSession {
                                         // configured, so the bar never reshuffles
                                         // and the reason is one hover away.
                                         let ai_reason = match self.prefs.ai.blocked_reason() {
-                                            None => "",
+                                            None => t.ov_ai_hint,
                                             Some("off") => t.dis_ai_off,
                                             Some("key") => t.dis_ai_key,
                                             Some(_) => t.dis_ai_config,
