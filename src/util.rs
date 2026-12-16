@@ -230,6 +230,10 @@ pub fn trim_working_set() {}
 /// Plays a user-selected sound file when one is configured and exists;
 /// otherwise falls back to the default system beep. A no-op off Windows.
 pub fn play_notification(sound_file: Option<&Path>) {
+    // Off Windows this is a no-op, so the argument is deliberately unused
+    // there (`clippy -D warnings` on the Linux CI would flag it otherwise).
+    #[cfg(not(windows))]
+    let _ = sound_file;
     #[cfg(windows)]
     {
         if let Some(path) = sound_file {

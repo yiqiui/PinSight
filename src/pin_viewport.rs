@@ -34,7 +34,9 @@ struct PinState {
     closed: bool,
     /// The pin is hidden — the viewport is not shown at all.
     visible: bool,
-    /// Attached audio note (a voice pin).
+    /// Attached audio note (a voice pin). Carried for the Play gesture the
+    /// viewport does not wire up yet, so nothing reads it off Windows.
+    #[cfg_attr(not(windows), allow(dead_code))]
     audio_path: Option<PathBuf>,
 }
 
@@ -85,6 +87,7 @@ impl ViewportPin {
     }
 
     /// Path of the attached voice note, if this is a voice pin.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn audio_path(&self) -> Option<PathBuf> {
         self.state.lock().ok().and_then(|s| s.audio_path.clone())
     }

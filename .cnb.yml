@@ -1,0 +1,116 @@
+# CNB (cnb.cool/yiqiui/PinSight) pipeline.
+#
+# GitHub keeps running its own workflows (.github/workflows/ci.yml + release.yml)
+# and CNB runs this file - the two never depend on each other. What lives here:
+#
+#   1. CI   - fmt / clippy -D warnings / test / release build on Linux, both
+#             amd64 and arm64. This is the only place the Linux + ARM64 build is
+#             actually verified: GitHub's CI job is windows-latest only.
+#   2. Sync - pull GitHub's main, tags and Releases into CNB. The other
+#             direction (CNB -> GitHub) lives in .github/workflows/sync-cnb.yml,
+#             because only GitHub Actions holds a token that can push there.
+#
+# Releases are mirrored, not built here: release.yml publishes six platform
+# packages per version on GitHub and CNB copies them verbatim (notes, assets
+# and all), so the two repos carry byte-identical downloads.
+#
+# Cost note: every push runs two CI pipelines. Both are capped at 4 CPUs, and
+# the periodic sync runs on 1 CPU and does a fetch-and-compare that costs
+# almost nothing when the two repos already match.
+
+# ---------------------------------------------------------------- CI pieces
+
+# Everything eframe / xcap / arboard / leptess needs to link on Linux, plus
+# libclang-dev: bindgen (pulled in by the capture stack) panics without it and
+# the panic reads like a compile error rather than a missing package.
+.ci-deps: &ci-deps
+  name: System dependencies
+  script: |
+    set -e
+    apt-get update -qq
+    apt-get install -y -qq --no-install-recommends \
+      gcc libclang-dev libgtk-3-dev libxcb-render0-dev libxcb-shape0-dev \
+      libxcb-xfixes0-dev libxkbcommon-dev libssl-dev libwayland-dev \
+      libxcursor-dev libxdo-dev libpipewire-0.3-dev libtesseract-dev \
+      libgbm-dev libayatana-appindicator3-dev
+    rustup component add rustfmt clippy
+
+.ci: &ci
+  runner:
+    cpus: 4
+  env:
+    CARGO_TARGET_DIR: /data/target
+  docker:
+    image: rust:bookworm
+    volumes:
+      # Dependency sources + build artefacts, so a repeat push only recompiles
+      # what changed. Cargo.lock pins every version, so the cache cannot drift.
+      - /usr/local/cargo/registry:copy-on-write
+      - /data/target:copy-on-write
+  stages:
+    - *ci-deps
+    - name: cargo fmt
+      script: cargo fmt --all --check
+    - name: cargo clippy
+      script: cargo clippy --all-targets -- -D warnings
+    - name: cargo test
+      script: cargo test --all-targets
+    - name: cargo build --release
+      script: cargo build --release
+
+.ci-arm64: &ci-arm64
+  <<: *ci
+  runner:
+    tags: cnb:arch:arm64:v8
+    cpus: 4
+
+# ------------------------------------------------------------ sync pieces
+
+.sync: &sync
+  name: sync GitHub -> CNB
+  runner:
+    cpus: 1
+  docker:
+    image: python:3.11-bookworm
+  lock:
+    key: pinsight-sync
+    wait: true
+    timeout: 900
+  stages:
+    # The merge/conflict/tag logic is ordinary git, so it gets its own tests -
+    # a bad merge here would silently lose commits on one of the two repos.
+    - name: sync script self-test
+      script: python3 tools/test_sync_mirror.py
+    - name: mirror main, tags and Releases
+      script: |
+        set -e
+        # The platform clone is shallow for some events; merges need history.
+        if [ -f .git/shallow ]; then git fetch --unshallow origin || true; fi
+        python3 tools/sync_mirror.py --direction to-cnb
+
+# ---------------------------------------------------------------- pipelines
+
+main:
+  push:
+    - <<: *ci
+    - <<: *ci-arm64
+    - <<: *sync
+
+  pull_request:
+    - <<: *ci
+    - <<: *ci-arm64
+
+  # GitHub publishes its Releases from Actions, minutes after the commit has
+  # already been mirrored, so poll for them instead of waiting for a push.
+  "crontab: */15 * * * *":
+    - <<: *sync
+
+  # Manual button: .cnb/web_trigger.yml -> "同步 GitHub".
+  web_trigger_sync:
+    - <<: *sync
+
+# Any other branch: CI only - a branch must never push to the other repo.
+$:
+  push:
+    - <<: *ci
+    - <<: *ci-arm64
