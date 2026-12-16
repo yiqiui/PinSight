@@ -94,10 +94,11 @@ PinSight is still iterating quickly: edge cases of scrolling long capture (fixed
 | Config persistence | ✅ | JSON config; appearance changes are written back instantly, the last settings tab is remembered |
 | Text annotation | ✅ | Inline editor in the overlay, Enter commits / Shift+Enter newline; size and colour follow the toolbar |
 | Numbered steps | ✅ | Press `N` and click to place; numbers increment automatically (seven-segment vector digits), undoable |
-| Capture gallery | ✅ | Browse history; re-open any saved capture in the annotation editor; batch select → export PDF / upload all (links to clipboard) / rename / delete |
+| Capture gallery | ✅ | Grouped by day (today / yesterday / this week …); click a capture to re-open it in the annotation editor; batch select → export PDF / upload all (links to clipboard) / rename / delete. Deleting moves the files to a trash folder and the toast offers **Undo** for 10 s |
 | Colour picker | ✅ | Global `Ctrl+Shift+K` eyedropper + colour dialog with HEX/RGB/HSL fields and one-click Copy HEX / Copy RGB |
 | Save compression | ✅ | Optional target size in KB for JPEG saves (quality, then dimensions, step down to fit); Settings slider or CLI `--max-kb` |
 | Control-level capture | ✅ | `Ctrl+Shift+J` snaps the selection to the UI control under the cursor (window / panel / button level, configurable) |
+| Drag a file in | ✅ | Drop an image file on the main window and it opens straight in the editor (non-images are rejected with the reason) |
 
 ---
 
@@ -268,6 +269,17 @@ Defaults (all editable in the config file):
 > Earlier versions used `Ctrl+Alt+*`, which collided with Snipaste / QQ / WeChat in testing — hence `Ctrl+Shift+*`. If a combo is still taken, the main window lists it at startup.
 
 All 10 combos can be re-recorded in **Settings → Hotkeys**: click `Record` on a row, press the new combo (at least one modifier required; `Esc` cancels). Registration is hot-swapped, no restart; combos taken by other software are flagged in red with the reason.
+
+### Window shortcuts
+
+While PinSight's own window has focus (they are what every tabbed app binds, so they are fixed rather than editable — and are listed under **Settings → Controls → In-app shortcuts**):
+
+| Key | Action |
+| --- | --- |
+| `Ctrl+1` … `Ctrl+5` | Capture / History / Pins / GIF / Settings (macOS: `Cmd+1…5`) |
+| `Ctrl+F` | Jump to History and put the caret in the search box |
+
+They keep working with the caret in a text field (which is how `Ctrl+1` behaves in a browser), and are ignored while a modal is open.
 
 ### Overlay hotkeys
 

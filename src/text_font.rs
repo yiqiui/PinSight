@@ -12,13 +12,36 @@ use std::path::PathBuf;
 use ab_glyph::{Font, FontVec, GlyphId, OutlineCurve, ScaleFont};
 use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Transform};
 
-/// Last-resort Latin faces, in preference order.
-const FALLBACK_FONTS: &[&str] = &["arial.ttf", "segoeui.ttf", "DejaVuSans.ttf", "tahoma.ttf"];
+/// Last-resort Latin faces, in preference order. The Windows/macOS names come
+/// first (the primary pick usually already found a font there); the rest are
+/// what a bare Linux box without `fonts-dejavu` still ships.
+const FALLBACK_FONTS: &[&str] = &[
+    "arial.ttf",
+    "segoeui.ttf",
+    "DejaVuSans.ttf",
+    "tahoma.ttf",
+    "liberationsans-regular.ttf",
+    "freesans.ttf",
+    "notosans-regular.ttf",
+    "wqy-microhei.ttc",
+];
+
+/// Last resort when the machine carries no usable face at all.
+///
+/// The UI subset is always present (it is compiled into the binary), so text
+/// marks never silently disappear: without this, a box that lacks
+/// Arial/Segoe UI/DejaVu/Tahoma saved watermarks with no text on them.
+const EMBEDDED_FACE: &[u8] = include_bytes!("../assets/pinsight_ui.ttf");
 
 pub struct TextFont {
     /// Parsed on first use: a 16 MB CJK face is a real cost and most sessions
     /// never place a text annotation at all.
-    font: std::sync::OnceLock<Option<FontVec>>,
+    ///
+    /// A *chain*, not one face: the system face the UI draws with may be a
+    /// Latin-only one (Liberation, FreeSans, …) while the user's watermark is
+    /// Chinese, and the embedded subset behind it carries every glyph the UI
+    /// can show. Each character is drawn with the first face that has it.
+    faces: std::sync::OnceLock<Vec<FontVec>>,
 }
 
 impl TextFont {
@@ -30,38 +53,68 @@ impl TextFont {
 
     fn load() -> Self {
         Self {
-            font: std::sync::OnceLock::new(),
+            faces: std::sync::OnceLock::new(),
         }
     }
 
-    /// Parse the face on first use; `None` means text annotations preview but
-    /// never rasterise.
+    /// Parse the chain on first use: the system face (what the UI draws with)
+    /// first, then the embedded UI subset as the never-missing tail.
+    fn faces(&self) -> &[FontVec] {
+        self.faces.get_or_init(|| {
+            let mut chain: Vec<FontVec> = Vec::new();
+            chain.extend(Self::load_system());
+            chain.extend(Self::load_embedded());
+            chain
+        })
+    }
+
+    /// The face that heads the chain; `None` means nothing could be parsed.
     fn parsed(&self) -> Option<&FontVec> {
-        self.font
-            .get_or_init(|| {
-                let path = Self::resolve_path()?;
-                let bytes = match std::fs::read(&path) {
-                    Ok(bytes) => bytes,
-                    Err(err) => {
-                        tracing::debug!(?path, %err, "text rasteriser could not read the font");
-                        return None;
-                    }
-                };
-                match FontVec::try_from_vec(bytes) {
-                    Ok(font) => Some(font),
-                    Err(err) => {
-                        tracing::debug!(?path, %err, "text rasteriser could not parse the font");
-                        None
-                    }
-                }
-            })
-            .as_ref()
+        self.faces().first()
+    }
+
+    /// First face in the chain carrying `ch`, or the head so the pen still
+    /// advances over characters nobody covers.
+    fn face_for(&self, ch: char) -> Option<&FontVec> {
+        let chain = self.faces();
+        chain
+            .iter()
+            .find(|f| f.glyph_id(ch).0 != 0)
+            .or_else(|| chain.first())
+    }
+
+    fn load_system() -> Option<FontVec> {
+        let path = Self::resolve_path()?;
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                tracing::debug!(?path, %err, "text rasteriser could not read the font");
+                return None;
+            }
+        };
+        match FontVec::try_from_vec(bytes) {
+            Ok(font) => Some(font),
+            Err(err) => {
+                tracing::debug!(?path, %err, "text rasteriser could not parse the font");
+                None
+            }
+        }
+    }
+
+    fn load_embedded() -> Option<FontVec> {
+        match FontVec::try_from_vec(EMBEDDED_FACE.to_vec()) {
+            Ok(font) => Some(font),
+            Err(err) => {
+                tracing::debug!(%err, "embedded text face could not be parsed");
+                None
+            }
+        }
     }
 
     /// Advance width of one character at `px`, or a rough estimate when no
     /// face could be loaded (so wrapping still terminates).
     pub fn char_width(&self, ch: char, px: f32) -> f32 {
-        match self.parsed() {
+        match self.face_for(ch) {
             Some(font) => font.as_scaled(px).h_advance(font.glyph_id(ch)),
             None => px * 0.5,
         }
@@ -84,12 +137,10 @@ impl TextFont {
     /// `px` is the font size in pixels. Missing glyphs fall back to advances,
     /// so unknown characters shift the pen instead of breaking the line.
     pub fn draw(&self, pixmap: &mut Pixmap, text: &str, x: f32, top: f32, px: f32, color: [u8; 4]) {
-        let Some(font) = self.parsed() else {
+        let Some(head) = self.parsed() else {
             return;
         };
-        let upm = font.units_per_em().unwrap_or(1000.0).max(1.0);
-        let scale = px / upm;
-        let scaled = font.as_scaled(px);
+        let scaled = head.as_scaled(px);
         let mut paint = Paint::default();
         paint.set_color(tiny_skia::Color::from_rgba8(
             color[0], color[1], color[2], color[3],
@@ -100,8 +151,14 @@ impl TextFont {
         for line in text.split('\n') {
             let mut pen_x = x;
             for ch in line.chars() {
+                let Some(font) = self.face_for(ch) else {
+                    continue;
+                };
                 let gid: GlyphId = font.glyph_id(ch);
                 if let Some(outline) = font.outline(gid) {
+                    // Font units are per-face, so the scale is too.
+                    let upm = font.units_per_em().unwrap_or(1000.0).max(1.0);
+                    let scale = px / upm;
                     let mut builder = PathBuilder::new();
                     // Font units are y-up; pixmaps are y-down.
                     let map = |p: ab_glyph::Point| (pen_x + p.x * scale, baseline - p.y * scale);
@@ -148,7 +205,7 @@ impl TextFont {
                         );
                     }
                 }
-                pen_x += scaled.h_advance(gid);
+                pen_x += font.as_scaled(px).h_advance(gid);
             }
             baseline += scaled.height();
         }
@@ -325,6 +382,47 @@ pub fn render_text_overlay(
 mod tests {
     use super::*;
     use image::RgbaImage;
+
+    #[test]
+    fn embedded_face_can_always_rasterise_latin() {
+        // The rasteriser must never end up without a face: a box that has no
+        // Arial/Segoe UI/DejaVu used to save watermarks and text annotations
+        // with nothing drawn on them.
+        let font = TextFont::load_embedded().expect("embedded face parses");
+        assert!(font.units_per_em().unwrap_or(0.0) > 0.0);
+        for ch in "PinSight 0123456789".chars() {
+            assert_ne!(font.glyph_id(ch).0, 0, "glyph {ch:?} missing");
+        }
+    }
+
+    #[test]
+    fn embedded_face_paints_glyphs_without_any_system_font() {
+        // Simulates a box with no usable installed face: `parsed()` is seeded
+        // straight from the embedded subset, exactly as its last-resort branch
+        // would do. The watermark/text-annotation path must still paint.
+        let f = TextFont {
+            faces: std::sync::OnceLock::new(),
+        };
+        f.faces
+            .get_or_init(|| TextFont::load_embedded().into_iter().collect());
+        assert!(f.parsed().is_some());
+        let mut pixmap = Pixmap::new(160, 48).expect("valid pixmap");
+        f.draw(&mut pixmap, "PinSight", 6.0, 8.0, 20.0, [255, 0, 0, 255]);
+        assert!(
+            pixmap.data().iter().any(|b| *b > 0),
+            "embedded face drew nothing"
+        );
+    }
+
+    #[test]
+    fn embedded_face_covers_cjk_not_just_latin() {
+        // The system face in the chain may be Latin-only (Liberation, FreeSans),
+        // so a Chinese or Japanese watermark has to keep working.
+        let font = TextFont::load_embedded().expect("embedded face parses");
+        for ch in "水印测试截图".chars() {
+            assert_ne!(font.glyph_id(ch).0, 0, "glyph {ch:?} missing");
+        }
+    }
 
     #[test]
     fn resolves_a_font_on_a_normal_machine() {

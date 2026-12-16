@@ -252,7 +252,14 @@ mod tests {
         );
         let report = execute(&img, &actions, &params, None);
         assert!(report.link.is_some(), "errors: {:?}", report.errors);
-        assert!(report.copied_link);
+        // Putting the link on the clipboard needs a real display server; a
+        // headless box (CI container, ssh shell) has none, and the copy fails
+        // with an X11 error while the upload itself still succeeded. Probe the
+        // clipboard without writing to it, then assert only what this crate
+        // actually controls.
+        if arboard::Clipboard::new().is_ok() {
+            assert!(report.copied_link, "errors: {:?}", report.errors);
+        }
         assert!(report.summary().contains("uploaded"));
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -46,10 +46,17 @@ enum LastEdit {
 /// they get different lifetimes instead of one shared 6 s.
 const TOAST_OK_LIFETIME: Duration = Duration::from_millis(2500);
 const TOAST_ERR_LIFETIME: Duration = Duration::from_secs(8);
+/// A toast that offers Undo has to outlive the reflex to read it: 2.5 s is
+/// long enough to nod at "1 deleted" and far too short to notice the button
+/// and act. Gmail's undo bar sits there for about ten seconds for the same
+/// reason; below that the recovery option might as well not exist.
+const TOAST_UNDO_LIFETIME: Duration = Duration::from_secs(10);
 
-fn toast_lifetime(error: bool) -> Duration {
+fn toast_lifetime(error: bool, undo: bool) -> Duration {
     if error {
         TOAST_ERR_LIFETIME
+    } else if undo {
+        TOAST_UNDO_LIFETIME
     } else {
         TOAST_OK_LIFETIME
     }
@@ -68,6 +75,86 @@ struct Toast {
     text: String,
     error: bool,
     at: Instant,
+    /// What an "Undo" button in the toast would revert, if anything.
+    ///
+    /// Only destructive actions carry one (deleting captures). Gmail-style:
+    /// the confirmation and the way back live in the same place, so a
+    /// misclick never needs a settings trip or a file-manager recovery.
+    undo: Option<ToastUndo>,
+}
+
+/// Which hover-only quick action a gallery tile is offering.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TileQuick {
+    None,
+    Pin,
+    Delete,
+}
+
+/// Recency bucket a capture falls into, for the gallery's date headers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HistoryBucket {
+    Today,
+    Yesterday,
+    ThisWeek,
+    ThisMonth,
+    Older,
+}
+
+/// Bucket a capture by local calendar day, so a capture taken at 23:59 and one
+/// at 00:01 land under different headers instead of both reading "today".
+///
+/// `now` is passed in rather than read inside so the function stays pure and
+/// the tests can pin it; the buckets themselves are day counts, not calendar
+/// month names, because "this month" would put a capture from three days ago
+/// under a different header depending on the date it is looked at.
+fn history_bucket(modified: std::time::SystemTime, now: std::time::SystemTime) -> HistoryBucket {
+    let Some(days) = local_days_between(modified, now) else {
+        return HistoryBucket::Older;
+    };
+    if days <= 0 {
+        HistoryBucket::Today
+    } else if days == 1 {
+        HistoryBucket::Yesterday
+    } else if days <= 6 {
+        HistoryBucket::ThisWeek
+    } else if days <= 30 {
+        HistoryBucket::ThisMonth
+    } else {
+        HistoryBucket::Older
+    }
+}
+
+/// Whole local calendar days from `then` to `now`. `None` when either
+/// timestamp cannot be turned into a local date (a capture file dated before
+/// the epoch, or a clock far enough out that `chrono` refuses it).
+fn local_days_between(then: std::time::SystemTime, now: std::time::SystemTime) -> Option<i64> {
+    use chrono::{Local, TimeZone};
+    let to_date = |t: std::time::SystemTime| -> Option<chrono::NaiveDate> {
+        let stamp = i64::try_from(t.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs()).ok()?;
+        Local
+            .timestamp_opt(stamp, 0)
+            .single()
+            .map(|dt| dt.date_naive())
+    };
+    Some((to_date(now)? - to_date(then)?).num_days())
+}
+
+fn bucket_label(bucket: HistoryBucket, t: &crate::i18n::Strings) -> &'static str {
+    match bucket {
+        HistoryBucket::Today => t.hist_today,
+        HistoryBucket::Yesterday => t.hist_yesterday,
+        HistoryBucket::ThisWeek => t.hist_week,
+        HistoryBucket::ThisMonth => t.hist_month,
+        HistoryBucket::Older => t.hist_older,
+    }
+}
+
+/// A revertable delete: files that moved into the trash, plus where they came
+/// from, so the undo puts each one back in its original folder.
+struct ToastUndo {
+    /// `(trashed path, original path)` pairs, in the order they were deleted.
+    files: Vec<(PathBuf, PathBuf)>,
 }
 
 /// State of the "trim the recording" dialog shown after a recording ends.
@@ -379,6 +466,13 @@ pub struct PinSightApp {
     history_rename: Option<String>,
     /// Gallery search box + the background OCR index backing it (#132).
     history_search: HistorySearch,
+    /// Set by the global find shortcut: the next frame gives the gallery
+    /// search box keyboard focus, because the box does not exist yet when the
+    /// key is pressed (the History page has to be drawn first).
+    focus_history_search: bool,
+    /// Latest inner size of the main window, sampled each frame so `on_exit`
+    /// can persist it without asking the context anything after teardown.
+    last_window_size: Option<[f32; 2]>,
     pending_mcp: Option<PendingMcpCapture>,
     long_job: Option<LongShotJob>,
     record_job: Option<RecordJob>,
@@ -635,6 +729,8 @@ impl PinSightApp {
                 query: String::new(),
                 index: crate::ocr_text::OcrSearch::new(),
             },
+            focus_history_search: false,
+            last_window_size: None,
             pending_mcp: None,
             long_job: None,
             record_job: None,
@@ -689,6 +785,13 @@ impl PinSightApp {
         app.install_tray(&cc.egui_ctx);
         app.apply_window_icon(&cc.egui_ctx);
         app.sync_background(&cc.egui_ctx);
+        // The trash is a few-minutes safety net, not a second gallery: drop
+        // anything that has been sitting there for over a week so the folder
+        // cannot grow without bound.
+        let pruned = crate::trash::prune(&crate::trash::dir(), crate::trash::PRUNE_AGE);
+        if pruned > 0 {
+            tracing::info!(pruned, "pruned stale entries from the capture trash");
+        }
         // Bring back the pins that were on screen when the app last exited.
         app.restore_pins_on_launch();
 
@@ -777,6 +880,20 @@ impl PinSightApp {
             text: text.into(),
             error,
             at: Instant::now(),
+            undo: None,
+        });
+    }
+
+    /// A toast that also offers "Undo" for a destructive action. `error` only
+    /// changes the colour/symbol: a partial failure (some files moved, some
+    /// did not) still has to carry the Undo, or the files that *did* move
+    /// would be unreachable.
+    fn toast_undoable(&mut self, text: impl Into<String>, undo: ToastUndo, error: bool) {
+        self.toast = Some(Toast {
+            text: text.into(),
+            error,
+            at: Instant::now(),
+            undo: Some(undo),
         });
     }
 
@@ -2333,6 +2450,101 @@ impl PinSightApp {
                 self.restart_app(ctx);
             }
             None => {}
+        }
+    }
+
+    /// Open an image dropped onto the window in the editor.
+    ///
+    /// Dragging a screenshot file onto a screenshot tool is the second thing
+    /// anyone tries after opening it (Finder, Preview, every browser). The
+    /// path was already delivered to us by the OS — we just never looked at
+    /// it. Non-image drops are rejected with the reason rather than silently
+    /// swallowed, and a drop while another editor session is live is ignored
+    /// instead of clobbering it.
+    fn handle_dropped_files(&mut self, ctx: &egui::Context) {
+        let dropped: Vec<PathBuf> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .map(|f| f.path().to_path_buf())
+                .collect()
+        });
+        if dropped.is_empty() {
+            return;
+        }
+        if self.capture.is_some() {
+            self.toast(self.tr.tr.capture_in_progress, true);
+            return;
+        }
+        // Only the first image: opening several editors at once cannot be
+        // represented (there is one overlay session), so the rest are left to
+        // the gallery, which lists every file in the folder anyway.
+        let image = dropped.iter().find(|path| is_image_file(path));
+        match image {
+            Some(path) => self.edit_history_file(path, ctx),
+            None => self.toast(self.tr.tr.drop_not_image, true),
+        }
+    }
+
+    /// Keyboard shortcuts that work while PinSight's own window has focus.
+    ///
+    /// Every other shortcut in this app is a *global* hotkey — it fires from
+    /// anywhere on the desktop. Nothing was bound to the main window itself,
+    /// so a user who opened it had to reach for the mouse to change page,
+    /// which is the first thing anyone tries with `Cmd/Ctrl+1…5`. The
+    /// combinations are deliberately `Ctrl/Cmd+<digit>`: that is what every
+    /// tabbed app (browsers, Slack, Finder) binds, it cannot collide with a
+    /// text field's own editing keys, and it is ignored while a modal owns the
+    /// screen or a text field has focus (typing "1" must stay typing "1").
+    fn handle_window_keys(&mut self, ctx: &egui::Context) {
+        // Only while our window is the one in front. A focused text box does
+        // *not* block these: `Ctrl+1…5` / `Ctrl+F` are what browsers and
+        // Slack bind, and they keep working with the caret in a field. Typing
+        // a bare "1" is unaffected because the modifier is required and the
+        // event is consumed before the field sees it.
+        // Modals do block: they own the screen, so switching the page behind
+        // one would be an edit to something the user cannot see.
+        let focused = ctx.input(|i| i.raw.focused);
+        if !focused {
+            return;
+        }
+        let modal = self.capture.is_some()
+            || self.picker.is_some()
+            || self.window_picker.is_some()
+            || self.trim_dialog.is_some()
+            || self.config_move.is_some()
+            || self.history_rename.is_some()
+            || self.group_rename.is_some()
+            || self.qr_gen_open
+            || self.recording_hotkey.is_some()
+            || self.recording_app_key.is_some();
+        if modal {
+            return;
+        }
+        // `Modifiers::COMMAND` is Ctrl on Windows/Linux and Cmd on macOS —
+        // egui maps it for us, so the hint text and the binding agree.
+        let pages = [
+            (egui::Key::Num1, Page::Capture),
+            (egui::Key::Num2, Page::History),
+            (egui::Key::Num3, Page::Pins),
+            (egui::Key::Num4, Page::Gif),
+            (egui::Key::Num5, Page::Settings),
+        ];
+        let hit = ctx.input_mut(|i| {
+            pages
+                .iter()
+                .find(|(key, _)| consume_command_key(i, *key))
+                .map(|(_, page)| *page)
+        });
+        if let Some(page) = hit {
+            self.page = page;
+            ctx.request_repaint();
+        }
+        // Find: jumps to the gallery and puts the caret in the search box.
+        if ctx.input_mut(|i| consume_command_key(i, egui::Key::F)) {
+            self.page = Page::History;
+            self.focus_history_search = true;
+            ctx.request_repaint();
         }
     }
 
@@ -4342,6 +4554,22 @@ impl PinSightApp {
         }
     }
 
+    /// Write the current window size to the config, if it changed.
+    ///
+    /// Called at the two moments a session ends (real exit and hide-to-tray)
+    /// rather than every frame, so dragging a window edge is not a config
+    /// write per pixel.
+    fn persist_window_size(&mut self) {
+        let Some([w, h]) = self.last_window_size else {
+            return;
+        };
+        if self.config.ui_prefs.window_size == Some([w, h]) {
+            return;
+        }
+        self.config.ui_prefs.window_size = Some([w, h]);
+        let _ = self.config.save();
+    }
+
     /// Closing the window hides it instead of quitting when the user asked for
     /// tray behaviour, so the global hotkeys stay live.
     fn handle_close_request(&mut self, ctx: &egui::Context) {
@@ -4371,6 +4599,9 @@ impl PinSightApp {
         }
         ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        // Hiding to the tray is how most sessions end on Windows, and it does
+        // not reach `on_exit` — so remember the window size here too.
+        self.persist_window_size();
         // Hidden to the tray: nothing of the UI is on screen, so give the
         // working set back instead of holding ~90 MB hostage.
         util::trim_working_set();
@@ -4812,7 +5043,7 @@ impl PinSightApp {
                 Icon::Crop,
                 t.nav_capture,
                 self.page == Page::Capture,
-                t.capture_title,
+                &nav_tooltip(t.capture_title, 1),
             )
             .clicked()
             {
@@ -4825,7 +5056,7 @@ impl PinSightApp {
                 Icon::Image,
                 t.nav_history,
                 self.page == Page::History,
-                t.history_title,
+                &nav_tooltip(t.history_title, 2),
             )
             .clicked()
             {
@@ -4838,7 +5069,7 @@ impl PinSightApp {
                 Icon::Layers,
                 t.nav_pins,
                 self.page == Page::Pins,
-                t.pins_title,
+                &nav_tooltip(t.pins_title, 3),
             )
             .clicked()
             {
@@ -4851,7 +5082,7 @@ impl PinSightApp {
                 Icon::Film,
                 t.nav_gif,
                 self.page == Page::Gif,
-                t.gif_title,
+                &nav_tooltip(t.gif_title, 4),
             )
             .clicked()
             {
@@ -4864,7 +5095,7 @@ impl PinSightApp {
                 Icon::Settings,
                 t.nav_settings,
                 self.page == Page::Settings,
-                t.settings_title,
+                &nav_tooltip(t.settings_title, 5),
             )
             .clicked()
             {
@@ -4918,11 +5149,42 @@ impl PinSightApp {
     /// Gallery of captures in the save directory.
     fn history_page(&mut self, ui: &mut egui::Ui, p: &Palette) {
         let t = self.tr.tr;
+        let ctx = ui.ctx().clone();
         self.page_header(ui, p, t.history_title, t.history_subtitle);
 
         let files = self.scan_history();
         if files.is_empty() {
-            ui.label(egui::RichText::new(t.history_empty).color(p.text_weak));
+            // An empty gallery used to be one grey line of text. It is the
+            // first thing a new user sees after clicking "History", so it now
+            // follows the same shape as the empty Pins page: what this page
+            // is for, plus the one button that fills it.
+            ui::card(ui, p, |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(28.0);
+                    let (rect, _) =
+                        ui.allocate_exact_size(egui::vec2(52.0, 52.0), egui::Sense::hover());
+                    ui.painter().rect_filled(rect, 16.0, p.accent_soft);
+                    ui::paint_icon(ui.painter(), rect.shrink(13.0), Icon::Image, p.accent, 1.8);
+                    ui.add_space(12.0);
+                    ui.label(
+                        egui::RichText::new(t.history_empty)
+                            .size(ui::scaled(ui, 15.0))
+                            .strong()
+                            .color(p.text),
+                    );
+                    ui.add_space(2.0);
+                    ui.label(
+                        egui::RichText::new(t.history_empty_hint)
+                            .size(ui::scaled(ui, 12.0))
+                            .color(p.text_weak),
+                    );
+                    ui.add_space(16.0);
+                    if ui::primary_button(ui, p, t.act_area_title).clicked() {
+                        self.begin_area(Intent::Copy, &ctx);
+                    }
+                    ui.add_space(28.0);
+                });
+            });
             return;
         }
 
@@ -4936,13 +5198,17 @@ impl PinSightApp {
         let indexing = self.history_search.index.pending();
 
         // Search box + quiet indexing progress.
+        let focus_search = std::mem::take(&mut self.focus_history_search);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(8.0, 0.0);
-            ui.add(
+            let box_response = ui.add(
                 egui::TextEdit::singleline(&mut self.history_search.query)
                     .hint_text(t.hist_search)
                     .desired_width(300.0),
             );
+            if focus_search {
+                box_response.request_focus();
+            }
             if indexing > 0 {
                 let done = files.len().saturating_sub(indexing);
                 let progress = t
@@ -4971,6 +5237,10 @@ impl PinSightApp {
         let searching = !query.trim().is_empty();
         if filtered.is_empty() && searching {
             ui.label(egui::RichText::new(t.hist_no_match).color(p.text_weak));
+            ui.add_space(6.0);
+            if ui::link_button(ui, p, Icon::Close, t.history_clear_search).clicked() {
+                self.history_search.query.clear();
+            }
             return;
         }
 
@@ -5044,53 +5314,116 @@ impl PinSightApp {
         });
         ui.add_space(8.0);
 
+        // Group the grid by recency, the way Photos and Gmail do: a flat
+        // reverse-chronological wall of thumbnails gives no clue where
+        // "yesterday" ends. The buckets are computed once so the header order
+        // is stable while the OCR index fills in.
+        let now = std::time::SystemTime::now();
+        let buckets: Vec<(HistoryBucket, Vec<&HistoryFile>)> = {
+            let mut out: Vec<(HistoryBucket, Vec<&HistoryFile>)> = Vec::new();
+            for f in &files {
+                let bucket = history_bucket(f.modified, now);
+                match out.last_mut() {
+                    Some((last, items)) if *last == bucket => items.push(f),
+                    _ => out.push((bucket, vec![f])),
+                }
+            }
+            out
+        };
+
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = egui::vec2(10.0, 10.0);
-                    for f in &files {
-                        let Some(tex) = self.history_texture(ui.ctx(), &f.path) else {
-                            continue;
-                        };
-                        let size = egui::vec2(168.0, 112.0);
-                        let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
-                        let selected = self.history_selection.contains(&f.path);
-                        ui.painter().image(
-                            tex.id(),
-                            rect,
-                            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                            egui::Color32::WHITE,
+                for (bucket, items) in &buckets {
+                    if buckets.len() > 1 {
+                        ui.add_space(4.0);
+                        ui.label(
+                            egui::RichText::new(bucket_label(*bucket, t))
+                                .size(ui::scaled(ui, 12.0))
+                                .strong()
+                                .color(p.text_weak),
                         );
-                        // Selection tick in the top-left corner; its hit area is
-                        // carved out of the tile click below so pinning and
-                        // ticking never fire on the same press.
-                        let cb = egui::Rect::from_min_size(rect.min, egui::vec2(22.0, 22.0));
-                        Self::draw_checkbox(ui, p, cb, selected);
-                        if resp.clicked() {
-                            let pos = ui.input(|i| i.pointer.interact_pos()).unwrap_or(rect.min);
-                            if cb.contains(pos) {
-                                to_toggle = Some(f.path.clone());
-                            } else {
-                                to_pin = Some(f.path.clone());
-                            }
-                        }
-                        resp.context_menu(|ui| {
-                            if ui.button(t.history_edit).clicked() {
-                                to_edit = Some(f.path.clone());
-                                ui.close();
-                            }
-                            if ui.button(t.history_pin).clicked() {
-                                to_pin = Some(f.path.clone());
-                                ui.close();
-                            }
-                            if ui.button(t.history_delete).clicked() {
-                                to_delete = Some(f.path.clone());
-                                ui.close();
-                            }
-                        });
+                        ui.add_space(6.0);
                     }
-                });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = egui::vec2(10.0, 10.0);
+                        for f in items {
+                            let Some(tex) = self.history_texture(ui.ctx(), &f.path) else {
+                                continue;
+                            };
+                            let size = egui::vec2(168.0, 112.0);
+                            let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+                            let selected = self.history_selection.contains(&f.path);
+                            ui.painter().image(
+                                tex.id(),
+                                rect,
+                                egui::Rect::from_min_max(
+                                    egui::pos2(0.0, 0.0),
+                                    egui::pos2(1.0, 1.0),
+                                ),
+                                egui::Color32::WHITE,
+                            );
+                            // Selection tick in the top-left corner; its hit area is
+                            // carved out of the tile click below so pinning and
+                            // ticking never fire on the same press.
+                            let cb = egui::Rect::from_min_size(rect.min, egui::vec2(22.0, 22.0));
+                            Self::draw_checkbox(ui, p, cb, selected);
+                            // Quick actions appear in the top-right corner on
+                            // hover, so pinning and deleting stay one click
+                            // away without polluting the resting grid. Same
+                            // carve-out rule as the checkbox.
+                            let quick = if resp.hovered() {
+                                Self::draw_tile_quick_actions(ui, p, rect)
+                            } else {
+                                TileQuick::None
+                            };
+                            if resp.clicked() {
+                                let pos =
+                                    ui.input(|i| i.pointer.interact_pos()).unwrap_or(rect.min);
+                                match quick {
+                                    TileQuick::Pin if rect.contains(pos) => {
+                                        to_pin = Some(f.path.clone())
+                                    }
+                                    TileQuick::Delete if rect.contains(pos) => {
+                                        to_delete = Some(f.path.clone())
+                                    }
+                                    _ if cb.contains(pos) => to_toggle = Some(f.path.clone()),
+                                    // A click on the picture itself opens it, the
+                                    // way it does in every photo library. It used
+                                    // to pin, which is the one thing a user does
+                                    // not expect from clicking a picture, and it
+                                    // left the editor (what the README promises)
+                                    // reachable only through the context menu.
+                                    _ => to_edit = Some(f.path.clone()),
+                                }
+                            }
+                            resp.context_menu(|ui| {
+                                if ui.button(t.history_edit).clicked() {
+                                    to_edit = Some(f.path.clone());
+                                    ui.close();
+                                }
+                                if ui.button(t.history_pin).clicked() {
+                                    to_pin = Some(f.path.clone());
+                                    ui.close();
+                                }
+                                if ui.button(t.history_delete).clicked() {
+                                    to_delete = Some(f.path.clone());
+                                    ui.close();
+                                }
+                            });
+                            // Hover carries what a thumbnail cannot: the file
+                            // name and how long ago it was taken.
+                            resp.on_hover_text(format!(
+                                "{}\n{}",
+                                f.path
+                                    .file_name()
+                                    .map(|n| n.to_string_lossy().into_owned())
+                                    .unwrap_or_default(),
+                                relative_age(now.duration_since(f.modified).unwrap_or_default(), t)
+                            ));
+                        }
+                    });
+                }
             });
 
         if select_all {
@@ -5120,42 +5453,14 @@ impl PinSightApp {
         }
         if delete_selected {
             let paths: Vec<PathBuf> = self.history_selection.iter().cloned().collect();
-            let mut removed = 0usize;
-            let mut failed = 0usize;
-            for path in &paths {
-                match std::fs::remove_file(path) {
-                    Ok(()) => {
-                        self.textures.remove(&format!("hist-{}", path.display()));
-                        removed += 1;
-                    }
-                    Err(_) => failed += 1,
-                }
-            }
             self.history_selection.clear();
             self.history_delete_armed = false;
-            // Drop the cached listing so the grid reflects the deletion at once.
-            self.history_scan = None;
-            if failed == 0 {
-                self.toast(format!("{} {}", removed, t.history_deleted), false);
-            } else {
-                self.toast(
-                    format!(
-                        "{} {} · {} {}",
-                        removed, t.history_deleted, failed, t.history_delete_failed
-                    ),
-                    true,
-                );
-            }
+            self.delete_captures(&paths);
         }
         if let Some(path) = to_delete {
-            if let Err(err) = std::fs::remove_file(&path) {
-                self.toast(format!("{}: {err}", t.history_delete), true);
-            } else {
-                self.textures.remove(&format!("hist-{}", path.display()));
-                self.history_selection.remove(&path);
-                self.history_delete_armed = false;
-                self.history_scan = None;
-            }
+            self.history_selection.remove(&path);
+            self.history_delete_armed = false;
+            self.delete_captures(&[path]);
         }
         if export {
             self.export_history_pdf(&files);
@@ -5334,6 +5639,50 @@ impl PinSightApp {
     }
 
     /// Small selection tick drawn over a gallery tile's top-left corner.
+    /// Paint the hover-only quick actions in a gallery tile's top-right corner
+    /// and report which one the pointer is over, so the click handler can act
+    /// on it. They are painted (not allocated as widgets) to keep the tile one
+    /// click target — the same reason the selection tick is carved out.
+    fn draw_tile_quick_actions(ui: &egui::Ui, p: &Palette, tile: egui::Rect) -> TileQuick {
+        const SIZE: f32 = 26.0;
+        const GAP: f32 = 4.0;
+        let pointer = ui.input(|i| i.pointer.hover_pos());
+        // Right-to-left: delete outermost, pin beside it.
+        let delete = egui::Rect::from_min_size(
+            egui::pos2(tile.right() - SIZE - 4.0, tile.top() + 4.0),
+            egui::vec2(SIZE, SIZE),
+        );
+        let pin = egui::Rect::from_min_size(
+            egui::pos2(delete.left() - SIZE - GAP, tile.top() + 4.0),
+            egui::vec2(SIZE, SIZE),
+        );
+        let mut hit = TileQuick::None;
+        for (rect, icon, action) in [
+            (pin, Icon::Pin, TileQuick::Pin),
+            (delete, Icon::Trash, TileQuick::Delete),
+        ] {
+            // The button under the pointer lights up in the accent colour, so
+            // a click can never land on the wrong one of two 26 px targets.
+            let hot = pointer.is_some_and(|pos| rect.contains(pos));
+            if hot {
+                hit = action;
+            }
+            let fill = if hot {
+                p.accent
+            } else {
+                egui::Color32::from_black_alpha(160)
+            };
+            ui.painter().rect_filled(rect, 7.0, fill);
+            let color = if hot {
+                p.on_accent
+            } else {
+                egui::Color32::WHITE
+            };
+            ui::paint_icon(ui.painter(), rect.shrink(6.5), icon, color, 1.9);
+        }
+        hit
+    }
+
     fn draw_checkbox(ui: &mut egui::Ui, p: &Palette, rect: egui::Rect, selected: bool) {
         let painter = ui.painter();
         let fill = if selected {
@@ -5407,6 +5756,80 @@ impl PinSightApp {
         let tex = ctx.load_texture(key.clone(), color, egui::TextureOptions::LINEAR);
         self.textures.insert(key, tex.clone());
         Some(tex)
+    }
+
+    /// Delete captures from the gallery — into the trash, not into oblivion.
+    ///
+    /// Every delete is reversible for as long as the toast is on screen: the
+    /// files land in `data_dir/trash` and the toast offers "Undo". This is
+    /// what Gmail does with a bulk delete and what every file manager does
+    /// with the recycle bin; a screenshot tool that destroys 40 files on one
+    /// misclick is not one a user can trust.
+    fn delete_captures(&mut self, paths: &[PathBuf]) {
+        let t = self.tr.tr;
+        if paths.is_empty() {
+            return;
+        }
+        let bin = crate::trash::dir();
+        let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
+        let mut failed = 0usize;
+        for path in paths {
+            match crate::trash::move_to_trash(path, &bin) {
+                Ok(trashed) => {
+                    self.textures.remove(&format!("hist-{}", path.display()));
+                    // The last capture card points at a file that no longer
+                    // exists; drop the reference instead of a dead thumbnail.
+                    if self.last_saved.as_deref() == Some(path.as_path()) {
+                        self.last_saved = None;
+                    }
+                    moved.push((trashed, path.clone()));
+                }
+                Err(err) => {
+                    tracing::warn!(%err, path = %path.display(), "could not move capture to trash");
+                    failed += 1;
+                }
+            }
+        }
+        // Drop the cached listing so the grid reflects the deletion at once.
+        self.history_scan = None;
+        let removed = moved.len();
+        if removed == 0 {
+            // Nothing moved, so there is nothing to undo: say what failed.
+            self.toast(
+                format!("{}: {}", t.history_delete, t.history_delete_failed),
+                true,
+            );
+            return;
+        }
+        let text = if failed == 0 {
+            format!("{} {}", removed, t.history_deleted)
+        } else {
+            format!(
+                "{} {} · {} {}",
+                removed, t.history_deleted, failed, t.history_delete_failed
+            )
+        };
+        // Undo is offered whenever anything moved: on a partial failure those
+        // are exactly the files the user might want back.
+        self.toast_undoable(text, ToastUndo { files: moved }, failed > 0);
+    }
+
+    /// Put every file from the last delete back where it was. Returns how
+    /// many actually made it back.
+    fn undo_delete(&mut self, undo: ToastUndo) -> usize {
+        let mut restored = 0usize;
+        for (trashed, original) in &undo.files {
+            match crate::trash::restore(trashed, original) {
+                Ok(_) => restored += 1,
+                Err(err) => {
+                    tracing::warn!(%err, path = %original.display(), "could not restore capture");
+                }
+            }
+        }
+        // The gallery cache was dropped on delete; make sure the next frame
+        // sees the restored files.
+        self.history_scan = None;
+        restored
     }
 
     fn pin_history_file(&mut self, path: &std::path::Path) {
@@ -5856,11 +6279,11 @@ impl PinSightApp {
                     );
                 }
                 if let Some(path) = self.last_saved.clone() {
-                    if ui
-                        .small_button("path")
-                        .on_hover_text(path.display().to_string())
-                        .clicked()
-                    {
+                    // Was a bare English "path" button in every language. It is
+                    // now an icon with a localised tooltip, matching the other
+                    // icon affordances on the page.
+                    let copy = ui::icon_button(ui, p, Icon::Copy, false, t.copy_path);
+                    if copy.clicked() {
                         if let Ok(mut clipboard) = arboard::Clipboard::new() {
                             let _ = clipboard.set_text(path.display().to_string());
                             self.toast(self.tr.tr.copied, false);
@@ -5868,11 +6291,7 @@ impl PinSightApp {
                     }
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
-                        .small_button("×")
-                        .on_hover_text(t.history_delete)
-                        .clicked()
-                    {
+                    if ui::icon_button(ui, p, Icon::Close, false, t.hist_dismiss).clicked() {
                         self.last_image = None;
                         self.last_saved = None;
                         self.last_capture_at = None;
@@ -8707,6 +9126,44 @@ impl PinSightApp {
                     let _ = self.config.save();
                 }
             }
+
+            // ---- window shortcuts ----------------------------------------
+            // These are fixed rather than editable: they mirror what every
+            // tabbed app binds (Cmd/Ctrl+1…5, Cmd/Ctrl+F) and need to stay
+            // predictable. Listed here anyway, because a shortcut nobody can
+            // find is a shortcut that does not exist.
+            ui.add_space(10.0);
+            ui.separator();
+            ui.add_space(8.0);
+            ui.label(
+                egui::RichText::new(t.ctl_window_keys)
+                    .size(ui::scaled(ui, 12.0))
+                    .color(p.text_weak),
+            );
+            ui.add_space(6.0);
+            let modifier = if cfg!(target_os = "macos") {
+                "Cmd"
+            } else {
+                "Ctrl"
+            };
+            let rows: [(&str, String); 6] = [
+                (t.nav_capture, format!("{modifier}+1")),
+                (t.nav_history, format!("{modifier}+2")),
+                (t.nav_pins, format!("{modifier}+3")),
+                (t.nav_gif, format!("{modifier}+4")),
+                (t.nav_settings, format!("{modifier}+5")),
+                (t.hist_search_short, format!("{modifier}+F")),
+            ];
+            for (label, keys) in rows {
+                ui::field_row(ui, p, label, |ui| {
+                    ui.label(
+                        egui::RichText::new(keys)
+                            .monospace()
+                            .size(ui::scaled(ui, 12.0))
+                            .color(p.text_weak),
+                    );
+                });
+            }
         });
     }
 
@@ -9888,7 +10345,7 @@ impl PinSightApp {
     fn status_bar(&mut self, ui: &mut egui::Ui, p: &Palette) {
         ui.horizontal(|ui| {
             if let Some(toast) = &self.toast {
-                if toast.at.elapsed() < toast_lifetime(toast.error) {
+                if toast.at.elapsed() < toast_lifetime(toast.error, toast.undo.is_some()) {
                     let color = if toast.error { p.danger } else { p.success };
                     // A glyph as well as a colour: red vs green alone is
                     // invisible to a colour-blind user.
@@ -9910,6 +10367,21 @@ impl PinSightApp {
                             .size(ui::scaled(ui, 11.5))
                             .color(color),
                     );
+                    // Undo sits between the message and the dismiss button:
+                    // the destructive action and its way back read as one
+                    // unit, the way Gmail's "Conversation moved to Trash —
+                    // Undo" does.
+                    if toast.undo.is_some() && ui.small_button(self.tr.tr.key_undo).clicked() {
+                        if let Some(undo) = self.toast.take().and_then(|t| t.undo) {
+                            let restored = self.undo_delete(undo);
+                            let msg = if restored > 0 {
+                                format!("{} {}", restored, self.tr.tr.hist_restored)
+                            } else {
+                                self.tr.tr.hist_restore_failed.to_string()
+                            };
+                            self.toast(msg, restored == 0);
+                        }
+                    }
                     if ui
                         .small_button("×")
                         .on_hover_text(self.tr.tr.key_cancel)
@@ -10167,6 +10639,7 @@ impl eframe::App for PinSightApp {
     /// `on_exit` only fires on a real process exit — closing to the tray keeps
     /// the pins alive and does not rewrite the snapshot.
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.persist_window_size();
         if !self.config.restore_pins_on_startup {
             crate::pin_restore::clear(&self.config.save_dir);
             return;
@@ -10183,11 +10656,15 @@ impl eframe::App for PinSightApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.last_window_size =
+            ctx.input(|i| i.viewport().inner_rect.map(|r| [r.width(), r.height()]));
         self.apply_taskbar_icon(_frame);
         self.poll_jobs(&ctx);
         self.process_ui_commands(&ctx);
         self.process_pending(&ctx);
         self.handle_hotkeys(&ctx);
+        self.handle_window_keys(&ctx);
+        self.handle_dropped_files(&ctx);
         self.poll_pin_events();
         self.poll_upload();
         self.poll_batch_upload();
@@ -10318,7 +10795,7 @@ impl eframe::App for PinSightApp {
         self.show_trim_dialog(&ctx, &p);
 
         if let Some(toast) = &self.toast {
-            if toast.at.elapsed() > toast_lifetime(toast.error) {
+            if toast.at.elapsed() > toast_lifetime(toast.error, toast.undo.is_some()) {
                 self.toast = None;
             } else {
                 ctx.request_repaint_after(Duration::from_millis(400));
@@ -10403,14 +10880,58 @@ fn naming_var_desc(name: &str, t: &crate::i18n::Strings) -> &'static str {
 /// Human-readable age of the last capture: "12s ago", "3 min ago", "2 h ago".
 /// The old code printed raw seconds ("3600s"), which stopped meaning anything
 /// after the first minute.
+/// Consume a bare `Cmd`/`Ctrl` + `key` press.
+///
+/// `InputState::consume_key` uses `Modifiers::matches_logically`, which
+/// *ignores extra Shift and Alt*. That is what you want for "Cmd+S" in a text
+/// field, but here it would make `Ctrl+Shift+F` — the global full-screen
+/// capture hotkey — also fire `Ctrl+F`, and `Ctrl+Shift+1` fire `Ctrl+1`. The
+/// modifiers therefore have to match exactly: this is a navigation shortcut,
+/// not a text-field command.
+fn consume_command_key(input: &mut egui::InputState, key: egui::Key) -> bool {
+    let pattern = egui::Modifiers::COMMAND;
+    let mut hit = false;
+    input.events.retain(|event| {
+        let matched = matches!(
+            event,
+            egui::Event::Key {
+                key: pressed_key,
+                modifiers,
+                pressed: true,
+                ..
+            } if *pressed_key == key && modifiers.matches_exact(pattern)
+        );
+        hit |= matched;
+        !matched
+    });
+    hit
+}
+
+/// Hover text for a navigation entry: its full page title plus the in-window
+/// shortcut that reaches it, so the binding is discoverable without a
+/// settings trip. `Modifiers::COMMAND` is Ctrl on Windows/Linux and Cmd on
+/// macOS — the same value the handler matches, so the label cannot drift.
+fn nav_tooltip(title: &str, digit: u8) -> String {
+    let modifier = if cfg!(target_os = "macos") {
+        "Cmd"
+    } else {
+        "Ctrl"
+    };
+    format!("{title}  ({modifier}+{digit})")
+}
+
 fn relative_age(elapsed: Duration, t: &crate::i18n::Strings) -> String {
     let secs = elapsed.as_secs();
     if secs < 60 {
         t.ago_seconds.replace("{n}", &secs.to_string())
     } else if secs < 3600 {
         t.ago_minutes.replace("{n}", &(secs / 60).to_string())
-    } else {
+    } else if secs < 86_400 {
         t.ago_hours.replace("{n}", &(secs / 3600).to_string())
+    } else {
+        // The gallery's hover tooltip reads ages for a folder that can hold
+        // months of captures: "1080 h ago" is not a unit anyone thinks in.
+        t.ago_days.replace("{n}", &(secs / 86_400).to_string())
     }
 }
 
@@ -10461,6 +10982,21 @@ fn clipboard_text() -> Option<String> {
     clipboard.get_text().ok()
 }
 
+/// Whether a dropped file looks like something this app can open. Checked by
+/// extension — the same set the gallery lists — because the point is to reject
+/// a folder or a PDF before spending a decode on it.
+fn is_image_file(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .is_some_and(|e| {
+            matches!(
+                e.as_str(),
+                "png" | "jpg" | "jpeg" | "webp" | "bmp" | "tif" | "tiff" | "gif"
+            )
+        })
+}
+
 /// Heuristic: the clipboard holds one line that names an existing file.
 fn looks_like_file_path(text: &str) -> bool {
     let trimmed = text.trim();
@@ -10484,4 +11020,168 @@ fn record_ffmpeg() -> bool {
         .status()
         .map(|s| s.success())
         .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Local-midnight timestamp for the day `days_ago` before today.
+    fn stamp_days_ago(days_ago: i64) -> std::time::SystemTime {
+        use chrono::{Local, TimeZone};
+        let day = Local::now().date_naive() - chrono::Duration::days(days_ago);
+        let noon = day.and_hms_opt(12, 0, 0).expect("noon is a valid time");
+        let stamp = Local
+            .from_local_datetime(&noon)
+            .single()
+            .expect("ambiguous local noon");
+        std::time::UNIX_EPOCH + Duration::from_secs(stamp.timestamp() as u64)
+    }
+
+    #[test]
+    fn the_gallery_buckets_captures_by_local_day() {
+        let now = std::time::SystemTime::now();
+        assert_eq!(history_bucket(now, now), HistoryBucket::Today);
+        assert_eq!(
+            history_bucket(stamp_days_ago(1), now),
+            HistoryBucket::Yesterday
+        );
+        assert_eq!(
+            history_bucket(stamp_days_ago(3), now),
+            HistoryBucket::ThisWeek
+        );
+        assert_eq!(
+            history_bucket(stamp_days_ago(14), now),
+            HistoryBucket::ThisMonth
+        );
+        assert_eq!(
+            history_bucket(stamp_days_ago(90), now),
+            HistoryBucket::Older
+        );
+    }
+
+    #[test]
+    fn a_future_timestamp_does_not_panic_or_claim_to_be_old() {
+        // A capture folder synced from a machine with a fast clock: the age
+        // maths must not underflow, and "today" is the honest bucket.
+        let now = std::time::SystemTime::now();
+        let future = now + Duration::from_secs(3600);
+        assert_eq!(history_bucket(future, now), HistoryBucket::Today);
+    }
+
+    #[test]
+    fn relative_age_switches_unit_at_each_boundary() {
+        let t = crate::i18n::Strings::get(crate::i18n::Lang::En);
+        assert_eq!(relative_age(Duration::from_secs(5), t), "5s ago");
+        assert_eq!(relative_age(Duration::from_secs(90), t), "1 min ago");
+        assert_eq!(relative_age(Duration::from_secs(7200), t), "2 h ago");
+        // The unit that was missing: an old capture used to read "1080 h ago".
+        assert_eq!(
+            relative_age(Duration::from_secs(45 * 86_400), t),
+            "45 d ago"
+        );
+    }
+
+    /// Build an `InputState` carrying one key event, then run a consumer over it.
+    fn press(key: egui::Key, modifiers: egui::Modifiers, consume: bool) -> bool {
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |_| {});
+        // egui asserts that the texture deltas are drained, not dropped.
+        out.textures_delta.clear();
+        ctx.input_mut(|i| {
+            i.events.push(egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            });
+            if consume {
+                consume_command_key(i, key)
+            } else {
+                // A plain logical match, for the negative control below.
+                i.consume_key(egui::Modifiers::COMMAND, key)
+            }
+        })
+    }
+
+    #[test]
+    fn window_shortcuts_need_exactly_the_command_modifier() {
+        // `Ctrl+1` (or Cmd+1) navigates…
+        assert!(press(egui::Key::Num1, egui::Modifiers::COMMAND, true));
+        // …but `Ctrl+Shift+1` must not, or every shifted shortcut would also
+        // switch page.
+        assert!(!press(
+            egui::Key::Num1,
+            egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+            true
+        ));
+        // Same for `Ctrl+Alt+1`.
+        assert!(!press(
+            egui::Key::Num1,
+            egui::Modifiers::COMMAND | egui::Modifiers::ALT,
+            true
+        ));
+        // A bare `1` is typing, not navigation.
+        assert!(!press(egui::Key::Num1, egui::Modifiers::NONE, true));
+
+        // This is the bug the exact match fixes: `Ctrl+Shift+F` is the global
+        // full-screen capture hotkey, and a logical match would also run
+        // "find", switching page to History in the middle of a capture.
+        assert!(
+            press(
+                egui::Key::F,
+                egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+                false,
+            ),
+            "egui's logical match does fire on Ctrl+Shift+F — that is why we do not use it"
+        );
+        assert!(!press(
+            egui::Key::F,
+            egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+            true
+        ));
+        // …while the plain combination still works.
+        assert!(press(egui::Key::F, egui::Modifiers::COMMAND, true));
+    }
+
+    #[test]
+    fn dropped_files_are_checked_by_extension() {
+        use std::path::Path;
+        // Everything the gallery can list is openable when dropped…
+        for name in [
+            "a.png", "b.JPG", "c.jpeg", "d.webp", "e.BMP", "f.tif", "g.tiff", "h.gif",
+        ] {
+            assert!(is_image_file(Path::new(name)), "{name} should be accepted");
+        }
+        // …and everything else is rejected before a decode is attempted.
+        for name in [
+            "notes.txt",
+            "report.pdf",
+            "clip.mp4",
+            "noext",
+            "archive.zip",
+        ] {
+            assert!(!is_image_file(Path::new(name)), "{name} should be rejected");
+        }
+    }
+
+    #[test]
+    fn every_bucket_has_a_label_in_every_language() {
+        for lang in crate::i18n::Lang::ALL {
+            let t = crate::i18n::Strings::get(lang);
+            for bucket in [
+                HistoryBucket::Today,
+                HistoryBucket::Yesterday,
+                HistoryBucket::ThisWeek,
+                HistoryBucket::ThisMonth,
+                HistoryBucket::Older,
+            ] {
+                assert!(
+                    !bucket_label(bucket, t).is_empty(),
+                    "missing label for {bucket:?} in {lang:?}"
+                );
+            }
+        }
+    }
 }

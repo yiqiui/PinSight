@@ -634,13 +634,23 @@ impl Default for AiPrefs {
 }
 
 /// UI preferences for the AI-era home layout (M1). serde-defaulted for compat.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UiPrefs {
     /// First-run onboarding hint dismissed.
     pub onboarding_done: bool,
     /// Enable the v2 home layout (action-first). Can be turned off to fall back.
     pub home_layout_v2: bool,
+    /// Inner size of the main window from the last session, in logical points.
+    ///
+    /// Every desktop app whose window is the primary surface remembers how big
+    /// the user left it (Finder, Mail, Slack). PinSight always reopened at the
+    /// 900×660 default, which for a gallery of 168 px thumbnails is cramped the
+    /// moment there are more than a dozen captures. `None` on a fresh install =
+    /// use the default size. Out-of-range values (a window saved on a much
+    /// larger display, or a corrupted number) are clamped on restore instead of
+    /// producing an unusable window.
+    pub window_size: Option<[f32; 2]>,
 }
 
 impl Default for UiPrefs {
@@ -648,8 +658,28 @@ impl Default for UiPrefs {
         Self {
             onboarding_done: false,
             home_layout_v2: true,
+            window_size: None,
         }
     }
+}
+
+/// Smallest and largest main-window size we will restore. The floor is the
+/// same one `ViewportBuilder::with_min_inner_size` enforces, so a restored
+/// window can never land below what the layout is built for.
+pub const WINDOW_MIN: [f32; 2] = [720.0, 520.0];
+pub const WINDOW_MAX: [f32; 2] = [3840.0, 2400.0];
+
+/// Clamp a stored window size into the range the UI can actually draw.
+/// `None` when there is nothing usable to restore.
+pub fn restored_window_size(size: Option<[f32; 2]>) -> Option<[f32; 2]> {
+    let [w, h] = size?;
+    if !w.is_finite() || !h.is_finite() || w <= 0.0 || h <= 0.0 {
+        return None;
+    }
+    Some([
+        w.clamp(WINDOW_MIN[0], WINDOW_MAX[0]),
+        h.clamp(WINDOW_MIN[1], WINDOW_MAX[1]),
+    ])
 }
 
 /// Translation settings for the OCR panel.
@@ -1898,6 +1928,55 @@ mod tests {
         assert_eq!(cfg.image_quality, 80);
         assert!(cfg.ui_prefs.home_layout_v2);
         assert!(!cfg.ui_prefs.onboarding_done);
+        // A config written before the window size was remembered has no such
+        // key: it must load with "use the default size", not fail.
+        assert_eq!(cfg.ui_prefs.window_size, None);
+
+        // The same holds for a `ui_prefs` block from the previous release,
+        // which has the two flags but no `window_size`.
+        let older = r#"{"ui_prefs": {"onboarding_done": true, "home_layout_v2": true}}"#;
+        let cfg: Config = serde_json::from_str(older).unwrap();
+        assert!(cfg.ui_prefs.onboarding_done, "the flags still load");
+        assert_eq!(cfg.ui_prefs.window_size, None);
+    }
+
+    #[test]
+    fn the_example_config_round_trips_the_window_size() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("config.example.json");
+        let text = std::fs::read_to_string(path).unwrap();
+        let cfg: Config = serde_json::from_str(&text).unwrap();
+        // Shipped as `null` so a copied config starts at the default size.
+        assert_eq!(cfg.ui_prefs.window_size, None);
+    }
+
+    #[test]
+    fn a_restored_window_size_is_clamped_to_a_usable_window() {
+        // Nothing stored -> nothing to restore (the caller uses its default).
+        assert_eq!(restored_window_size(None), None);
+        // A size that was saved on a big display comes back clamped, not as a
+        // window wider than the layout supports.
+        assert_eq!(
+            restored_window_size(Some([9000.0, 5000.0])),
+            Some([WINDOW_MAX[0], WINDOW_MAX[1]])
+        );
+        // …and one that was saved very small cannot shrink below the minimum
+        // the layout is built for.
+        assert_eq!(restored_window_size(Some([100.0, 80.0])), Some(WINDOW_MIN));
+        // A sane size is returned as-is.
+        assert_eq!(
+            restored_window_size(Some([1280.0, 800.0])),
+            Some([1280.0, 800.0])
+        );
+    }
+
+    #[test]
+    fn a_corrupt_window_size_falls_back_to_the_default() {
+        // Garbage in the config (hand-edited, truncated write) must not
+        // produce a zero-sized or NaN window that cannot be resized back.
+        assert_eq!(restored_window_size(Some([0.0, 600.0])), None);
+        assert_eq!(restored_window_size(Some([-10.0, 600.0])), None);
+        assert_eq!(restored_window_size(Some([f32::NAN, 600.0])), None);
+        assert_eq!(restored_window_size(Some([f32::INFINITY, 600.0])), None);
     }
 
     #[test]
