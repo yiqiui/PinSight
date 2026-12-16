@@ -848,8 +848,8 @@ MCP 模式日志固定写 stderr：
 
 PinSight 有两个镜像：[cnb.cool/yiqiui/PinSight](https://cnb.cool/yiqiui/PinSight) 与
 [github.com/yiqiui/PinSight](https://github.com/yiqiui/PinSight)，两边保持完全一致：
-同一个 `main`、同一批标签、同样的 Release 与同样的附件。往任意一边提交，另一边
-15 分钟内自动跟上，不用推两次。
+同一个 `main`、同一批标签。往任意一边提交，另一边 15 分钟内自动跟上，不用推两次。
+Release 不镜像，见下文。
 
 各自的 CI 各跑各的，互不依赖：
 
@@ -858,17 +858,17 @@ PinSight 有两个镜像：[cnb.cool/yiqiui/PinSight](https://cnb.cool/yiqiui/Pi
 | GitHub | `.github/workflows/ci.yml` | `windows-latest`：fmt、clippy、test、release 构建 |
 | GitHub | `.github/workflows/release.yml` | 六个平台的安装包 → GitHub Release |
 | CNB | `.cnb.yml`（`main` push / PR） | Linux **amd64 + arm64**：fmt、clippy `-D warnings`、test、release 构建 |
-| CNB | `.cnb.yml`（定时任务，15 分钟一次） | 双向同步，并把 GitHub 的 Release 镜像进 CNB |
+| CNB | `.cnb.yml`（定时任务，15 分钟一次） | 双向同步代码 |
 
 同步的两个方向都在 CNB 的流水线里跑，由 `tools/sync_mirror.py` 驱动
-（`--direction both` 一次跑完全部三步）：
+（`--direction both` 一次跑完全部两步）：
 
 - **代码**双向流动。谁在前面就以谁为准；两边都动过就做一次合并（绝不强推），
   因此反复执行只会收敛，不会来回覆盖。
-- **标签**也双向流动，但 GitHub 上已有的同名标签只报告不改写——那边的 Release
-  附件是从该提交构建的。
-- **Release** 只从 GitHub 流向 CNB，而且只在 GitHub 上构建。六平台安装包由
-  `release.yml` 构建，CNB 侧原样镜像这些附件（含 sha256 校验），不另起一套。
+- **标签**也双向流动，但 GitHub 上已有的同名标签只报告不改写。
+- **Release 与构建产物不过去**。六平台安装包由 `release.yml` 在 GitHub 上构建并
+  发布，那里是它们唯一存在的地方——同步不会下载或重传二进制，CNB 侧也不留
+  Release。
 
 ### 唯一的一个凭据：`GITHUB_SYNC_TOKEN`
 
@@ -889,17 +889,10 @@ CI 和 Release 工作流，什么都不跑。
    allow_branches: main                 # 只允许 main 分支读
    ```
 
-3. 没别的了。`.cnb.yml` 只在需要访问 GitHub 的两个 stage（推 GitHub、镜像
-   Release）里 `imports` 这个文件，令牌只会出现在需要它的那个任务的环境变量里。
-   文件或令牌缺失时，这两个 stage 会立刻失败并报 `GetResourceAccess: not
-   found` 或 `GITHUB_SYNC_TOKEN is empty`；CI 任务和 GitHub → CNB 的拉取不受
-   影响。
-
-   镜像 Release 这一步除了下载要用它，配额也离不开它：未认证的
-   `api.github.com` 每 IP 每小时只有 60 次，CNB 的 runner 还是共用 IP，于是镜像
-   会悄悄落后，而且仍然 exit 0。带上令牌是每小时 5000 次，被拒也会直接报错
-   （`GitHub releases list refused ... even with GITHUB_SYNC_TOKEN set`），不再
-   静默跳过。
+3. 没别的了。`.cnb.yml` 只在推 GitHub 的那一个 stage 里 `imports` 这个文件，令
+   牌只会出现在需要它的那个任务的环境变量里。文件或令牌缺失时，这个 stage 会立
+   刻失败并报 `GetResourceAccess: not found` 或 `GITHUB_SYNC_TOKEN is empty`；
+   CI 任务和 GitHub → CNB 的拉取不受影响。
 
 推送后不需要任何手工操作。想立刻同步，在 CNB 分支页点「双向同步」
 （`.cnb/web_trigger.yml`）。

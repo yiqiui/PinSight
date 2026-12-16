@@ -2,5 +2,5 @@ branch:
   - reg: ^main$
     buttons:
       - name: 双向同步
-        description: 立刻把 GitHub 和 CNB 的 main、标签对齐，并把 GitHub 的 Release 拉过来（平时由 15 分钟一次的定时任务做）
+        description: 立刻把 GitHub 和 CNB 的 main 和标签对齐（平时由 15 分钟一次的定时任务做）
         event: web_trigger_sync
