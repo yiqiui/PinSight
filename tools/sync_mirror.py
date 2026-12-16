@@ -1,31 +1,38 @@
 #!/usr/bin/env python3
 """Keep cnb.cool/yiqiui/PinSight and github.com/yiqiui/PinSight identical.
 
-Each direction is driven from the platform that is allowed to write, so no
-long-lived credential has to be copied to the other side:
+Both directions run in the CNB pipeline, which is the one place that holds a
+credential able to write to GitHub (GITHUB_SYNC_TOKEN, imported from a secret
+repository - see README, "Two repositories, one source"). Nothing runs on
+GitHub's side to push code here; GitHub only builds and publishes.
 
-  --direction to-cnb     runs in the CNB pipeline (push / crontab / button)
-      pulls GitHub's main + tags anonymously, makes CNB main match, then
-      mirrors GitHub Releases - notes and every asset - into CNB Releases.
+  --direction to-cnb     pulls GitHub's main + tags, makes CNB main match, then
+                         mirrors GitHub Releases - notes and every asset - into
+                         CNB Releases.
+  --direction to-github  pushes CNB's main + tags to GitHub. A tag GitHub
+                         already has is reported, never rewritten: the release
+                         assets there were built from that commit.
+  --direction both       pull, then Releases, then push - the same three steps
+                         the CNB sync job runs as three stages (kept separate
+                         there so a missing token fails only the last one).
+                         Pulling first is what makes a commit that only existed
+                         on GitHub travel in the merge that brings it here.
 
-  --direction to-github  runs in GitHub Actions (schedule / manual)
-      pulls CNB's main + tags anonymously and pushes them to GitHub with the
-      workflow's own GITHUB_TOKEN. A tag GitHub already has is reported, never
-      rewritten: the release assets there were built from that commit.
-
-GitHub is the source of truth for tags and Releases - `.github/workflows/
+GitHub stays the source of truth for tags and Releases - `.github/workflows/
 release.yml` builds the six platform packages there, so CNB mirrors them
 instead of competing. Code flows both ways: whichever side is ahead wins, and
 when both moved the scripts merge (never force-push) so repeated runs converge
 and can never oscillate.
 
-Needs git + python3 (stdlib only). `to-cnb` also reads CNB_TOKEN,
-CNB_API_ENDPOINT and CNB_REPO_SLUG, which every CNB pipeline injects.
+Needs git + python3 (stdlib only). The script also reads CNB_TOKEN,
+CNB_API_ENDPOINT and CNB_REPO_SLUG, which every CNB pipeline injects, and
+GITHUB_SYNC_TOKEN, which the sync job imports.
 """
 
 from __future__ import annotations
 
 import argparse
+import atexit
 import hashlib
 import json
 import os
@@ -46,9 +53,21 @@ GITHUB_URL = os.environ.get("PINSIGHT_GITHUB_URL") or f"https://github.com/{GITH
 CNB_URL = os.environ.get("PINSIGHT_CNB_URL") or f"https://cnb.cool/{CNB_SLUG}.git"
 API = os.environ.get("CNB_API_ENDPOINT", "https://api.cnb.cool").rstrip("/")
 TOKEN = os.environ.get("CNB_TOKEN", "")
+# Write access to github.com. Absent on a dev box (where the push half is a
+# no-op against local test repos) and required in the CNB pipeline.
+GITHUB_TOKEN = next(
+    (v.strip() for v in (os.environ.get(n, "") for n in ("GITHUB_SYNC_TOKEN", "GH_TOKEN")) if v.strip()),
+    "",
+)
+# True when the GitHub remote really is github.com over the network, i.e. when
+# a push there needs the token. Tests point the URLs at local bare repos.
+GITHUB_HOSTED = GITHUB_URL.startswith(("https://github.com/", "git@github.com:"))
 
 CHUNK = 1 << 20
 IDENTITY = ("PinSight Sync", "sync@pinsight.invalid")
+# `-c` arguments that let git authenticate against github.com; filled in by
+# install_github_credential().
+CRED_ARGS: list[str] = []
 
 
 def log(msg: str) -> None:
@@ -60,8 +79,31 @@ def fail(msg: str, code: int = 1):
     raise SystemExit(code)
 
 
+def install_github_credential(token: str) -> None:
+    """Hand git the GitHub token through a throwaway credential file.
+
+    Not through the remote URL, which `git remote -v` and every error message
+    that echoes the command would print straight into the build log.
+    """
+    fd, path = tempfile.mkstemp(prefix="pinsight-gh-cred-")
+    with os.fdopen(fd, "w") as fh:
+        fh.write(f"https://x-access-token:{token}@github.com\n")
+    os.chmod(path, 0o600)
+    # Scoped to github.com: CNB's own credentials stay whatever the runner set
+    # up, and a local test remote can never be handed a GitHub token.
+    CRED_ARGS.extend(["-c", f"credential.https://github.com.helper=store --file={path}"])
+    # The runner is thrown away after the build, but a stray file holding a
+    # live PAT is not something to leave lying around on a dev box either.
+    atexit.register(lambda: os.path.exists(path) and os.unlink(path))
+
+
 def git(*args: str, check: bool = True) -> subprocess.CompletedProcess:
-    proc = subprocess.run(["git", *args], capture_output=True, text=True)
+    # GIT_TERMINAL_PROMPT=0: a missing or rejected credential must fail fast
+    # instead of blocking a 1-CPU runner on a password prompt nobody sees.
+    proc = subprocess.run(
+        ["git", *CRED_ARGS, *args],
+        capture_output=True, text=True, env=dict(os.environ, GIT_TERMINAL_PROMPT="0"),
+    )
     if check and proc.returncode != 0:
         tail = (proc.stderr or proc.stdout or "").strip()
         fail(f"git {' '.join(args)} failed ({proc.returncode}): {tail}")
@@ -107,13 +149,42 @@ def add_remote(name: str, url: str) -> None:
         git("remote", "add", name, url)
 
 
+def normalize_url(url: str) -> str:
+    """host + path only: schemed, credential-bearing and `.git`-suffixed
+    spellings of the same repository all have to compare equal - a CI checkout
+    URL may carry a token and does not end in `.git`."""
+    u = url.strip()
+    if "://" in u:
+        u = u.split("://", 1)[1]
+        u = u.split("@", 1)[-1]
+    elif "@" in u and ":" in u.split("@", 1)[1]:
+        # scp-like: git@cnb.cool:yiqiui/PinSight.git
+        u = u.split("@", 1)[1].replace(":", "/", 1)
+    return u.rstrip("/").removesuffix(".git").lower()
+
+
+def cnb_source() -> str:
+    """Remote name to read CNB from - `origin` when that already IS CNB.
+
+    A CNB pipeline clones cnb.cool and hangs the checkout's credentials on
+    `origin`. A second remote built from the same URL would fetch anonymously
+    and fail on a private repository.
+    """
+    if "origin" in git_out("remote").split():
+        if normalize_url(git_out("remote", "get-url", "origin")) == normalize_url(CNB_URL):
+            return "origin"
+    add_remote("pinsight-cnb", CNB_URL)
+    return "pinsight-cnb"
+
+
 def fetch_remote(name: str, url: str, tag_dest: str) -> None:
-    """Fetch `main` and every tag from the other side (anonymous, read-only).
+    """Fetch `main` and every tag from the other side (read-only).
 
     `tag_dest` keeps the other side's tags out of refs/tags/*, so a CNB tag can
     never clobber the local tag of the same name that we may have to push.
     """
-    add_remote(name, url)
+    if name != "origin":
+        add_remote(name, url)
     git(
         "fetch",
         "--no-tags",
@@ -135,23 +206,26 @@ def ensure_on_main() -> None:
 
 
 def sync_main(source: str, push_remote: str, dry_run: bool) -> str:
-    """Move local main onto `source`'s main (fast-forward, else merge)."""
+    """Make local main include `source`'s main, then push it to `push_remote`.
+
+    Pulling and pushing are separate decisions on purpose: with `--direction
+    both` the push target (GitHub) and the pull source (GitHub) are the same
+    remote, and a merge created on top of it has to be pushed even though the
+    pull itself was a no-op.
+    """
     ensure_on_main()
     local = git_out("rev-parse", "refs/heads/main")
     remote = git_out("rev-parse", f"refs/remotes/{source}/main")
 
     if local == remote:
-        log(f"main: identical ({local[:8]})")
-        return "identical"
-    if is_ancestor(remote, local):
+        log(f"main: identical to {source} ({local[:8]})")
+    elif is_ancestor(remote, local):
         ahead = git_out("rev-list", "--count", f"{remote}..{local}")
         log(f"main: local is {ahead} commit(s) ahead of {source} - nothing to pull")
-        return "ahead"
-    if is_ancestor(local, remote):
+    elif is_ancestor(local, remote):
         log(f"main: fast-forward to {source} {remote[:8]}")
-        if dry_run:
-            return "fast-forward"
-        git("merge", "--ff-only", "--no-edit", f"refs/remotes/{source}/main")
+        if not dry_run:
+            git("merge", "--ff-only", "--no-edit", f"refs/remotes/{source}/main")
     else:
         log(f"main: diverged from {source}; merging {remote[:8]} into {local[:8]}")
         if dry_run:
@@ -167,14 +241,28 @@ def sync_main(source: str, push_remote: str, dry_run: bool) -> str:
             )
         log(f"main: merged -> {git_out('rev-parse', 'refs/heads/main')[:8]}")
 
+    # Where the other side stands right now. A no-op pull still leaves work to
+    # push when the merge above was made locally.
+    head = git_out("rev-parse", "refs/heads/main")
+    dest = remote_head(push_remote)
+    if dest == head:
+        log(f"main: {push_remote} already has {head[:8]}")
+        return "identical"
     if dry_run:
-        return "merge"
+        log(f"main: would push {head[:8]} to {push_remote}")
+        return "pushed"
 
     push = git("push", push_remote, "refs/heads/main:refs/heads/main", check=False)
     if push.returncode != 0:
         fail(f"push of main to {push_remote} failed: {push.stderr.strip()}")
-    log(f"main: pushed to {push_remote} ({git_out('rev-parse', 'refs/heads/main')[:8]})")
+    log(f"main: pushed to {push_remote} ({head[:8]})")
     return "pushed"
+
+
+def remote_head(remote: str) -> str:
+    """`main` on `remote` as it stands now, or "" when it has none yet."""
+    out = git("ls-remote", remote, "refs/heads/main", check=False).stdout.split()
+    return out[0] if out else ""
 
 
 def remote_tag_sha(remote: str, tag: str) -> str:
@@ -414,27 +502,70 @@ def mirror_releases(dry_run: bool) -> None:
         log(f"releases: {tag} mirrored ({len(rel.get('assets', []))} asset(s))")
 
 
+def require_github_token(what: str) -> None:
+    """GitHub needs a token to be pushed to; say so in plain words if missing.
+
+    The pipeline only carries CNB_TOKEN, so this half is the one thing that
+    depends on a credential someone had to add: `GITHUB_SYNC_TOKEN` imported
+    from the secret repository (see README, "Two repositories, one source").
+    """
+    if GITHUB_TOKEN or not GITHUB_HOSTED:
+        return
+    fail(
+        f"{what} needs a GitHub token: GITHUB_SYNC_TOKEN is empty.\n"
+        "  Add a fine-grained PAT (contents: read+write) for "
+        f"{GITHUB_SLUG} to the secret repository file imported by .cnb.yml.",
+        4,
+    )
+
+
+def sync_to_cnb(dry_run: bool, no_code: bool, no_releases: bool) -> None:
+    fetch_remote("pinsight-github", GITHUB_URL, "gh-tags")
+    if not no_code:
+        sync_main("pinsight-github", "origin", dry_run)
+        sync_tags("to-cnb", "origin", dry_run)
+    if not no_releases:
+        mirror_releases(dry_run)
+
+
+def sync_to_github(dry_run: bool, no_code: bool) -> None:
+    require_github_token("pushing to GitHub")
+    # Its own remote rather than `origin`: in the CNB pipeline origin IS this
+    # repository, so a push to origin would be a push to where we already are.
+    add_remote("pinsight-github", GITHUB_URL)
+    cnb = cnb_source()
+    fetch_remote(cnb, CNB_URL, "cnb-tags")
+    if no_code:
+        return
+    sync_main(cnb, "pinsight-github", dry_run)
+    sync_tags("to-github", "pinsight-github", dry_run)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--direction", choices=["to-cnb", "to-github"], required=True)
+    ap.add_argument("--direction", choices=["to-cnb", "to-github", "both"], required=True)
     ap.add_argument("--dry-run", action="store_true", help="report what would change, change nothing")
     ap.add_argument("--no-code", action="store_true", help="skip branches and tags")
     ap.add_argument("--no-releases", action="store_true", help="skip the Release mirror")
     args = ap.parse_args()
 
     started = time.time()
+    if GITHUB_TOKEN and GITHUB_HOSTED:
+        install_github_credential(GITHUB_TOKEN)
+
     if args.direction == "to-cnb":
-        fetch_remote("pinsight-github", GITHUB_URL, "gh-tags")
-        if not args.no_code:
-            sync_main("pinsight-github", "origin", args.dry_run)
-            sync_tags("to-cnb", "origin", args.dry_run)
+        sync_to_cnb(args.dry_run, args.no_code, args.no_releases)
+    elif args.direction == "to-github":
+        sync_to_github(args.dry_run, args.no_code)
+    else:
+        # Same order and same commands as the sync job in `.cnb.yml`, which
+        # runs this as three stages so a missing token fails only the last one:
+        # pull, Releases, push.
+        sync_to_cnb(args.dry_run, args.no_code, no_releases=True)
         if not args.no_releases:
             mirror_releases(args.dry_run)
-    else:
-        fetch_remote("pinsight-cnb", CNB_URL, "cnb-tags")
-        if not args.no_code:
-            sync_main("pinsight-cnb", "origin", args.dry_run)
-            sync_tags("to-github", "origin", args.dry_run)
+        sync_to_github(args.dry_run, args.no_code)
+
     log(f"done in {time.time() - started:.1f}s")
     return 0
 

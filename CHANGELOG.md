@@ -14,13 +14,21 @@ All notable changes to PinSight are documented here. The format follows
   (`fmt`, `clippy -D warnings`, `test`, `release build`) on Linux **amd64 and
   arm64** for `main` pushes and pull requests. GitHub keeps running its own
   `ci.yml` / `release.yml`; the two are independent.
-- **The two repositories stay identical.** `tools/sync_mirror.py` mirrors code
-  both ways (whichever side is ahead wins, and a merge commit joins them when
-  both moved — never a force push) and mirrors GitHub's tags and Releases into
-  CNB: notes, `latest` flag and every asset, verified against GitHub's sha256.
-  CNB drives the GitHub -> CNB half with the `CNB_TOKEN` its pipeline already
-  has; `.github/workflows/sync-cnb.yml` drives the reverse with the workflow's
-  own `GITHUB_TOKEN`, so no credential is copied between the platforms.
+- **The two repositories stay identical, and CNB does all of the syncing.**
+  `tools/sync_mirror.py --direction both` runs in the CNB pipeline: pulls
+  GitHub's `main` and tags, pushes CNB's `main` and tags back to GitHub, then
+  mirrors GitHub's Releases into CNB (notes, `latest` flag, every asset,
+  verified against GitHub's sha256). Code flows both ways — whichever side is
+  ahead wins, and a merge commit joins them when both moved, never a force
+  push. Tags travel both ways too, except that a tag GitHub already has is
+  left alone: its release assets were built from that commit.
+  The write access to GitHub comes from `GITHUB_SYNC_TOKEN`, a fine-grained
+  PAT imported from a secret repository by the one stage that pushes, so
+  nothing needs to run on GitHub's side — `.github/workflows/sync-cnb.yml` is
+  gone and a commit pushed from CNB now fires GitHub's own `on: push`
+  workflows, so the code that arrives gets built without being dispatched.
+  The pull and the Release mirror still need only `CNB_TOKEN`; a missing token
+  fails just the push stage, loudly.
 
 ### Fixed
 
