@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Exercise tools/sync_mirror.py's git half against throwaway local repos.
 
-The release mirror talks to the CNB API and is not covered here; everything
-that decides *what* gets pushed is. Run with:  python3 tools/test_sync_mirror.py
+Everything that decides *what* gets pushed is covered here. Run with:
+python3 tools/test_sync_mirror.py
 """
 
 from __future__ import annotations
@@ -58,7 +58,7 @@ def run(direction: str, work: str, cnb: str, gh: str, *extra: str, token: str = 
     if token:
         env["GITHUB_SYNC_TOKEN"] = token
     return subprocess.run(
-        [sys.executable, SCRIPT, "--direction", direction, "--no-releases", *extra],
+        [sys.executable, SCRIPT, "--direction", direction, *extra],
         cwd=work, capture_output=True, text=True, env=env,
     )
 
@@ -228,8 +228,8 @@ def test_both(root: str) -> None:
 
 
 def test_pipeline_stages(root: str) -> None:
-    """The three commands `.cnb.yml` runs, in the order it runs them."""
-    print("sync job: pull -> Releases -> push, as three stages")
+    """The two commands `.cnb.yml` runs, in the order it runs them."""
+    print("sync job: pull -> push, as two stages")
     cnb, gh, work = setup(root)
     other = os.path.join(root, "other")
     git(root, "clone", "-q", gh, other)
@@ -239,10 +239,8 @@ def test_pipeline_stages(root: str) -> None:
     ours = commit(work, "cnb.txt", "cnb\n", "cnb: file")
     git(work, "push", "-q", "origin", "main")
 
-    r = run("to-cnb", work, cnb, gh, "--no-releases")
+    r = run("to-cnb", work, cnb, gh)
     check(r.returncode == 0, f"pull stage exit 0 (got {r.returncode})\n{r.stderr}")
-    r = run("to-cnb", work, cnb, gh, "--no-code")
-    check(r.returncode == 0, f"release stage exit 0 (got {r.returncode})\n{r.stderr}")
     r = run("to-github", work, cnb, gh)
     check(r.returncode == 0, f"push stage exit 0 (got {r.returncode})\n{r.stderr}")
 
@@ -263,38 +261,35 @@ def test_token_required(root: str) -> None:
     check("ghp_" not in r.stdout + r.stderr, "prints no credential")
 
 
-def test_github_api_auth(root: str) -> None:
-    """The Release mirror must not go out anonymous once a token exists.
+def test_code_only(root: str) -> None:
+    """Only source and tags are mirrored - Releases and build artefacts are not.
 
-    Anonymous api.github.com is 60 calls an hour per runner IP, shared by every
-    build on that host; that is how CNB's v0.1.4 assets stayed different from
-    GitHub's while the mirror stage kept exiting 0.
+    Their absence is what the user asked for: the six platform packages are
+    built by GitHub's release.yml and stay there, and a sync run must never try
+    to touch them (no GitHub API call, no CNB release upload). Driving it with a
+    real github.com URL makes any such call visible: there is no token here, so
+    it would fail loudly instead of quietly doing remote work in a test.
     """
-    print("github api: authenticated when a token is set, anonymous only without one")
-    code = (
-        "import importlib.util, sys;"
-        "s = importlib.util.spec_from_file_location('m', sys.argv[1]);"
-        "m = importlib.util.module_from_spec(s); s.loader.exec_module(m);"
-        "print(m.github_headers().get('Authorization', ''))"
-    )
+    print("code only: no GitHub API, no release or asset mirroring")
+    cnb, gh, work = setup(root)
+    code = open(SCRIPT).read()
+    for gone in ("mirror_releases", "upload_asset", "/-/releases", "api.github.com"):
+        check(gone not in code, f"sync_mirror.py does not mention {gone}")
+    check("--no-releases" not in code, "and has no release switch left")
 
-    def headers(token: str) -> str:
-        env = {k: v for k, v in os.environ.items() if k not in ("GITHUB_SYNC_TOKEN", "GH_TOKEN")}
-        env["PINSIGHT_GITHUB_URL"] = "https://github.com/yiqiui/PinSight.git"
-        if token:
-            env["GITHUB_SYNC_TOKEN"] = token
-        proc = subprocess.run([sys.executable, "-c", code, SCRIPT], capture_output=True, text=True, env=env)
-        if proc.returncode != 0:
-            raise AssertionError(proc.stderr)
-        return proc.stdout.strip()
-
-    check(headers("github_pat_test") == "Bearer github_pat_test", "sends the token as a bearer")
-    check(headers("") == "", "and sends no Authorization header without one")
+    # A run with the mirror pointed at the real host: only git is allowed to be
+    # contacted, and a stray API call would need a token we do not have.
+    env = {k: v for k, v in os.environ.items() if k not in ("GITHUB_SYNC_TOKEN", "GH_TOKEN")}
+    env.update(IDENTITY, PINSIGHT_CNB_URL=cnb, PINSIGHT_GITHUB_URL=gh)
+    r = subprocess.run([sys.executable, SCRIPT, "--direction", "to-cnb"],
+                       cwd=work, capture_output=True, text=True, env=env)
+    check(r.returncode == 0, f"to-cnb still syncs code (got {r.returncode})\n{r.stderr}")
+    check("release" not in (r.stdout + r.stderr).lower(), f"and never says 'release'\n{r.stdout}{r.stderr}")
 
 
 def main() -> int:
     for fn in (test_fast_forward, test_merge, test_conflict, test_tags, test_both,
-               test_pipeline_stages, test_token_required, test_github_api_auth):
+               test_pipeline_stages, test_token_required, test_code_only):
         with tempfile.TemporaryDirectory(prefix="pinsight-sync-") as root:
             fn(root)
     print("\nall sync tests passed")

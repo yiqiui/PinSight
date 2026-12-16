@@ -775,9 +775,9 @@ The finer threading model and coordinate conventions live in [docs/ARCHITECTURE.
 
 PinSight is hosted twice — [cnb.cool/yiqiui/PinSight](https://cnb.cool/yiqiui/PinSight)
 and [github.com/yiqiui/PinSight](https://github.com/yiqiui/PinSight) — and the two are
-kept identical: same `main`, same tags, same Releases with the same assets.
-Push to either one and the other catches up within 15 minutes; nothing has to
-be pushed twice.
+kept identical: same `main`, same tags. Push to either one and the other
+catches up within 15 minutes; nothing has to be pushed twice. Releases are not
+mirrored — see below.
 
 Each CI runs on its own host and neither waits for the other:
 
@@ -786,7 +786,7 @@ Each CI runs on its own host and neither waits for the other:
 | GitHub | `.github/workflows/ci.yml` | `windows-latest`: fmt, clippy, test, release build |
 | GitHub | `.github/workflows/release.yml` | six platform packages -> the GitHub Release |
 | CNB | `.cnb.yml` (`main` push / PR) | Linux **amd64 + arm64**: fmt, clippy `-D warnings`, test, release build |
-| CNB | `.cnb.yml` (`crontab`, every 15 min) | syncs both ways and mirrors GitHub's Releases into CNB |
+| CNB | `.cnb.yml` (`crontab`, every 15 min) | syncs code both ways |
 
 Both directions of the mirror run in the CNB pipeline, driven by
 `tools/sync_mirror.py` (`--direction both` does the whole thing in one go):
@@ -795,11 +795,11 @@ Both directions of the mirror run in the CNB pipeline, driven by
   script merges (never force-pushes), so repeated runs converge instead of
   ping-ponging.
 - **Tags** flow both ways too, except that a tag GitHub already has is
-  reported and left alone instead of rewritten: its release assets were built
-  from that commit.
-- **Releases** flow GitHub -> CNB only, and they are *built* on GitHub only.
-  `release.yml` builds the six packages there; CNB mirrors those assets
-  verbatim (with a sha256 check) rather than competing with them.
+  reported and left alone instead of rewritten.
+- **Releases and build artefacts do not cross.** `release.yml` builds and
+  publishes the six platform packages on GitHub, and that stays the only place
+  they exist — the mirror does not download or re-upload binaries, and CNB
+  keeps no Release of its own.
 
 ### The one credential: `GITHUB_SYNC_TOKEN`
 
@@ -821,19 +821,11 @@ GitHub's side runs nothing but its own CI and Release workflows.
    allow_branches: main                 # and only from main
    ```
 
-3. Nothing else. `.cnb.yml` imports that file in the two stages that talk to
-   GitHub - the push and the Release mirror - so the token is only in the
-   environment of the jobs that need it. If the file or the token is missing,
-   those stages fail immediately with `GetResourceAccess: not found` or
-   `GITHUB_SYNC_TOKEN is empty`; the CI jobs and the GitHub -> CNB pull keep
-   working.
-
-   The Release mirror needs it for the API quota as much as for the download:
-   an unauthenticated `api.github.com` allows 60 calls an hour per IP and the
-   CNB runners share theirs, so the mirror would fall behind and - worse -
-   still exit 0. With the token it is 5000 an hour, and a refusal is an error
-   (“GitHub releases list refused ... even with GITHUB_SYNC_TOKEN set”)
-   instead of a silent skip.
+3. Nothing else. `.cnb.yml` imports that file in the one stage that pushes to
+   GitHub, so the token is only in the environment of the job that needs it. If
+   the file or the token is missing, that stage fails immediately with
+   `GetResourceAccess: not found` or `GITHUB_SYNC_TOKEN is empty`; the CI jobs
+   and the GitHub -> CNB pull keep working.
 
 Nothing to do manually after a push. If you need it *now*, press "双向同步"
 on the branch page on CNB (`.cnb/web_trigger.yml`).
