@@ -254,7 +254,14 @@ def sync_main(source: str, push_remote: str, dry_run: bool) -> str:
 
     push = git("push", push_remote, "refs/heads/main:refs/heads/main", check=False)
     if push.returncode != 0:
-        fail(f"push of main to {push_remote} failed: {push.stderr.strip()}")
+        hint = ""
+        if "workflow" in push.stderr:
+            hint = (
+                "\n  GitHub refuses a push that touches .github/workflows/* unless the token may write"
+                "\n  workflows. Give the fine-grained PAT `Workflows: read and write` (next to"
+                "\n  `Contents: read and write`), or nothing that changes a workflow file can arrive."
+            )
+        fail(f"push of main to {push_remote} failed: {push.stderr.strip()}{hint}")
     log(f"main: pushed to {push_remote} ({head[:8]})")
     return "pushed"
 
@@ -361,10 +368,21 @@ def cnb_releases() -> dict:
         page += 1
 
 
+def github_headers(token: str | None = None) -> dict:
+    """Anonymous GitHub API calls get 60 requests per hour per runner IP, and
+    the CNB runners share theirs - which is how the Release mirror silently
+    stopped keeping up (see github_releases). With a token it is 5000."""
+    headers = {"Accept": "application/vnd.github+json", "User-Agent": "pinsight-mirror"}
+    tok = GITHUB_TOKEN if token is None else token
+    if tok:
+        headers["Authorization"] = f"Bearer {tok}"
+    return headers
+
+
 def github_json(path: str):
     req = urllib.request.Request(
         f"https://api.github.com/repos/{GITHUB_SLUG}{path}",
-        headers={"Accept": "application/vnd.github+json", "User-Agent": "pinsight-mirror"},
+        headers=github_headers(),
     )
     with urllib.request.urlopen(req, timeout=60) as resp:
         return json.load(resp)
@@ -382,6 +400,16 @@ def github_releases():
         rels = github_json("/releases?per_page=100")
     except urllib.error.HTTPError as err:
         if err.code in (403, 429):
+            if GITHUB_TOKEN:
+                # A token is set, so this is not the anonymous quota: either the
+                # runner IP is throttled anyway or the PAT is wrong. Staying
+                # green here is how CNB's Releases drifted from GitHub's for
+                # hours, so say it out loud instead.
+                fail(
+                    f"GitHub releases list refused ({err.code}) even with GITHUB_SYNC_TOKEN set - "
+                    "check the PAT (contents: read) or retry the run",
+                    5,
+                )
             log("releases: GitHub API rate limits this runner IP - retry on the next run")
             return None
         fail(f"GitHub releases list failed: {err}")

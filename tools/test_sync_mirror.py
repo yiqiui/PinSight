@@ -263,9 +263,38 @@ def test_token_required(root: str) -> None:
     check("ghp_" not in r.stdout + r.stderr, "prints no credential")
 
 
+def test_github_api_auth(root: str) -> None:
+    """The Release mirror must not go out anonymous once a token exists.
+
+    Anonymous api.github.com is 60 calls an hour per runner IP, shared by every
+    build on that host; that is how CNB's v0.1.4 assets stayed different from
+    GitHub's while the mirror stage kept exiting 0.
+    """
+    print("github api: authenticated when a token is set, anonymous only without one")
+    code = (
+        "import importlib.util, sys;"
+        "s = importlib.util.spec_from_file_location('m', sys.argv[1]);"
+        "m = importlib.util.module_from_spec(s); s.loader.exec_module(m);"
+        "print(m.github_headers().get('Authorization', ''))"
+    )
+
+    def headers(token: str) -> str:
+        env = {k: v for k, v in os.environ.items() if k not in ("GITHUB_SYNC_TOKEN", "GH_TOKEN")}
+        env["PINSIGHT_GITHUB_URL"] = "https://github.com/yiqiui/PinSight.git"
+        if token:
+            env["GITHUB_SYNC_TOKEN"] = token
+        proc = subprocess.run([sys.executable, "-c", code, SCRIPT], capture_output=True, text=True, env=env)
+        if proc.returncode != 0:
+            raise AssertionError(proc.stderr)
+        return proc.stdout.strip()
+
+    check(headers("github_pat_test") == "Bearer github_pat_test", "sends the token as a bearer")
+    check(headers("") == "", "and sends no Authorization header without one")
+
+
 def main() -> int:
     for fn in (test_fast_forward, test_merge, test_conflict, test_tags, test_both,
-               test_pipeline_stages, test_token_required):
+               test_pipeline_stages, test_token_required, test_github_api_auth):
         with tempfile.TemporaryDirectory(prefix="pinsight-sync-") as root:
             fn(root)
     print("\nall sync tests passed")
