@@ -807,7 +807,11 @@ CNB needs write access to GitHub, so it holds a token — and only CNB does.
 GitHub's side runs nothing but its own CI and Release workflows.
 
 1. Create a **fine-grained PAT** for `yiqiui/PinSight` with **Contents: read
-   and write** (no other permission is needed).
+   and write** and **Workflows: read and write**. Workflows is not optional in
+   practice: the mirror has to carry `.github/workflows/ci.yml` changes across,
+   and GitHub rejects a push that touches a workflow file without it
+   (`refusing to allow a Personal Access Token to create or update workflow
+   ... without workflow scope`).
 2. Put it in a CNB **secret repository** (`密钥仓库`), not in this repo:
 
    ```yaml
@@ -817,11 +821,19 @@ GitHub's side runs nothing but its own CI and Release workflows.
    allow_branches: main                 # and only from main
    ```
 
-3. Nothing else. `.cnb.yml` imports that file in the stage that pushes to
-   GitHub, so the token is only in the environment of the one job that needs
-   it. If the file or the token is missing, that stage fails immediately with
-   `GetResourceAccess: not found` or `GITHUB_SYNC_TOKEN is empty`; the CI jobs
-   and the GitHub -> CNB pull keep working.
+3. Nothing else. `.cnb.yml` imports that file in the two stages that talk to
+   GitHub - the push and the Release mirror - so the token is only in the
+   environment of the jobs that need it. If the file or the token is missing,
+   those stages fail immediately with `GetResourceAccess: not found` or
+   `GITHUB_SYNC_TOKEN is empty`; the CI jobs and the GitHub -> CNB pull keep
+   working.
+
+   The Release mirror needs it for the API quota as much as for the download:
+   an unauthenticated `api.github.com` allows 60 calls an hour per IP and the
+   CNB runners share theirs, so the mirror would fall behind and - worse -
+   still exit 0. With the token it is 5000 an hour, and a refusal is an error
+   (“GitHub releases list refused ... even with GITHUB_SYNC_TOKEN set”)
+   instead of a silent skip.
 
 Nothing to do manually after a push. If you need it *now*, press "双向同步"
 on the branch page on CNB (`.cnb/web_trigger.yml`).

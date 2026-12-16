@@ -27,11 +27,26 @@ All notable changes to PinSight are documented here. The format follows
   nothing needs to run on GitHub's side — `.github/workflows/sync-cnb.yml` is
   gone and a commit pushed from CNB now fires GitHub's own `on: push`
   workflows, so the code that arrives gets built without being dispatched.
-  The pull and the Release mirror still need only `CNB_TOKEN`; a missing token
-  fails just the push stage, loudly.
+  The pull still needs only `CNB_TOKEN`; a missing token fails just the two
+  stages that talk to GitHub, loudly.
 
 ### Fixed
 
+- **The Release mirror silently stopped keeping up.** `mirror_releases` called
+  `api.github.com` unauthenticated, where the quota is 60 requests an hour per
+  IP and CNB's runners share theirs. Once that ran out the stage logged
+  `GitHub API rate limits this runner IP` and exited 0, so nothing failed while
+  CNB's Releases drifted away from GitHub's — v0.1.4's eight assets no longer
+  matched GitHub's sha256 after GitHub rebuilt them. The mirror stage now
+  imports `GITHUB_SYNC_TOKEN` too (5000 requests an hour), and a 403/429 **with**
+  a token set is an error instead of a silent skip.
+- **Sync pushes that touch a workflow file were rejected.** GitHub refuses a PAT
+  push containing `.github/workflows/*` unless the token carries the `workflow`
+  scope, which the setup steps did not mention:
+  `refusing to allow a Personal Access Token to create or update workflow
+  .github/workflows/ci.yml without workflow scope`. The README now asks for
+  **Workflows: read and write** alongside **Contents: read and write**, and a
+  rejected push prints that hint instead of the bare git error.
 - **Linux `clippy -D warnings` failed on warnings that only ever showed up
   outside Windows.** GitHub's CI is `windows-latest`, so nothing had compiled
   the Linux target with warnings denied: `build.rs` imported `PathBuf`/`Command`
