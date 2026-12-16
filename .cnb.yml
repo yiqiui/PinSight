@@ -9,16 +9,18 @@
 #   2. Sync - both directions of the mirror, from here: pulls GitHub's main and
 #             tags, pushes CNB's main and tags back to GitHub with
 #             GITHUB_SYNC_TOKEN (imported below). A commit on either side
-#             reaches the other without anybody pushing twice, and nothing has
-#             to run on GitHub's side.
+#             reaches the other without anybody pushing twice. A CNB push
+#             triggers it directly; a GitHub push calls the OPENAPI (see the
+#             sync job in .github/workflows/ci.yml) to fire api_trigger_sync.
 #
 # Only source + tags cross over. Releases and the six platform packages stay
 # exactly where release.yml builds them (GitHub) - the mirror does not copy
 # binaries, and CNB has no upload path that competes.
 #
-# Cost note: every push runs two CI pipelines. Both are capped at 4 CPUs, and
-# the periodic sync runs on 1 CPU and does a fetch-and-compare that costs
-# almost nothing when the two repos already match.
+# Cost note: every push runs two CI pipelines, both capped at 4 CPUs. Sync runs
+# on 1 CPU and is a fetch-and-compare that costs almost nothing when the two
+# repos already match. It is triggered by the push itself (CNB push above,
+# GitHub push via api_trigger_sync below) - the hourly cron is a fallback.
 
 # ---------------------------------------------------------------- CI pieces
 
@@ -127,8 +129,15 @@ main:
     - <<: *ci
     - <<: *ci-arm64
 
-  # Picks up whatever arrived on GitHub since the last run - a commit or a tag.
-  "crontab: */15 * * * *":
+  # GitHub's own commits reach CNB here, not on a timer: the sync job at the
+  # bottom of .github/workflows/ci.yml calls the OPENAPI to fire this event as
+  # soon as a push lands on GitHub. The cron below is only a safety net for the
+  # runs that call never made (it can fail, or a tag can be pushed by hand) -
+  # once an hour, not every 15 minutes.
+  "api_trigger_sync":
+    - <<: *sync
+
+  "crontab: 17 * * * *":
     - <<: *sync
 
   # Manual button: .cnb/web_trigger.yml -> "双向同步".

@@ -6,6 +6,17 @@ All notable changes to PinSight are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **Sync is push-triggered instead of polled every 15 minutes.** A commit on
+  GitHub now reaches CNB in seconds: `ci.yml`'s `notify-cnb` job calls the CNB
+  OPENAPI (`api_trigger_sync`) right after the push, and `.cnb.yml` runs the
+  same sync job for that event as it already does for a CNB push. The
+  `crontab` is demoted to an hourly safety net for the pushes that nudge never
+  made (a missed call, a hand-pushed tag), so 4 runs per hour no longer happen
+  on an idle repo. Needs `CNB_TRIGGER_TOKEN` in the GitHub repo's Actions
+  secrets; without it the nudge warns and the hourly cron still syncs.
+
 ### Added
 
 - **CNB-hosted CI.** The repository is mirrored on cnb.cool but its only CI was
