@@ -7,6 +7,7 @@
 //!   instead of inlining it.
 //! * `Disabled` does nothing — the capture is still saved or pinned.
 
+#[cfg(windows)]
 use std::path::Path;
 
 use image::RgbaImage;

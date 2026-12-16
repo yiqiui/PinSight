@@ -4,6 +4,9 @@ on:
   push:
     branches: [main]
   pull_request:
+  # The sync workflow dispatches this explicitly: a commit that reached GitHub
+  # from CNB via GITHUB_TOKEN does not fire `on: push`.
+  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always

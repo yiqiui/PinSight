@@ -31,6 +31,7 @@ pub struct OcrWord {
 /// sends the result through a channel, then waiting on that channel. This runs
 /// on a dedicated worker thread (see [`recognize`]) so the wait never deadlocks
 /// the GUI's STA thread.
+#[cfg(windows)]
 macro_rules! block_op {
     ($op:expr) => {{
         // The channel's error type is inferred from the `when` closure, where
@@ -312,11 +313,9 @@ fn recognize_tesseract(image: RgbaImage) -> Result<Vec<OcrWord>> {
 /// always installed) and finally surface a helpful message.
 #[cfg(target_os = "linux")]
 fn leptess_new(candidates: &[String]) -> Result<LepTess> {
-    let mut last_err = None;
     for lang in candidates {
-        match LepTess::new(None, lang) {
-            Ok(lt) => return Ok(lt),
-            Err(e) => last_err = Some(e.to_string()),
+        if let Ok(lt) = LepTess::new(None, lang) {
+            return Ok(lt);
         }
     }
     // Last-ditch fallback, with a message that points at the missing dependency.

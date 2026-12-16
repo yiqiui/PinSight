@@ -1,0 +1,88 @@
+# The CNB -> GitHub half of the two-repo mirror.
+#
+# CNB pulls GitHub's main, tags and Releases on its own side
+# (`.cnb.yml` -> `tools/sync_mirror.py --direction to-cnb`), because a CNB
+# pipeline has a token that can write here but nothing here can trigger it.
+# This workflow is the other direction: it pushes main and tags that only exist
+# on CNB back to GitHub. Push, not pull, because only GitHub Actions holds a
+# credential allowed to write to this repo - copying a PAT into CNB's secrets
+# would be a worse trade than one more workflow file.
+#
+# It runs alongside CI and Release, never instead of them.
+
+name: Sync from CNB mirror
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    # CNB mirrors GitHub -> CNB every 15 minutes; this covers the reverse,
+    # whoever pushed and wherever.
+    - cron: "7,22,37,52 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: sync-cnb
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  # Needed to dispatch ci.yml / release.yml below: a push made with
+  # GITHUB_TOKEN does not trigger `on: push` workflows, so commits that arrive
+  # from CNB would otherwise never be built.
+  actions: write
+
+jobs:
+  sync:
+    name: Push CNB-only commits and tags
+    runs-on: ubuntu-latest
+    outputs:
+      pushed: ${{ steps.mirror.outputs.pushed }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The merge and the tag compare both need real history.
+          fetch-depth: 0
+          # Keep the token out of .git/config; passed explicitly below.
+          persist-credentials: false
+
+      - name: Sync script self-test
+        run: python3 tools/test_sync_mirror.py
+
+      - name: Mirror CNB main and tags
+        id: mirror
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git config --global user.name "pinsight-sync[bot]"
+          git config --global user.email "pinsight-sync@users.noreply.github.com"
+          git remote set-url origin \
+            "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          before=$(git rev-parse HEAD)
+          python3 tools/sync_mirror.py --direction to-github --no-releases
+          after=$(git rev-parse HEAD)
+          if [ "$before" != "$after" ]; then
+            echo "pushed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "pushed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # A push made by GITHUB_TOKEN is deliberately silent on GitHub: no
+      # `on: push` workflow runs for it. So code that arrived from CNB has to
+      # ask for its own CI and Release explicitly, or a version bumped on CNB
+      # would ship to nobody.
+      - name: Build what arrived from CNB
+        if: steps.mirror.outputs.pushed == 'true'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for wf in ci.yml release.yml; do
+            curl -sS -X POST \
+              -H "Authorization: Bearer ${GITHUB_TOKEN}" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/workflows/${wf}/dispatches" \
+              -d '{"ref":"main"}'
+            echo "dispatched ${wf}"
+          done

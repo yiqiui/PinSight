@@ -771,6 +771,40 @@ The finer threading model and coordinate conventions live in [docs/ARCHITECTURE.
 
 ---
 
+## Two repositories, one source
+
+PinSight is hosted twice — [cnb.cool/yiqiui/PinSight](https://cnb.cool/yiqiui/PinSight)
+and [github.com/yiqiui/PinSight](https://github.com/yiqiui/PinSight) — and the two are
+kept identical: same `main`, same tags, same Releases with the same assets.
+
+Each CI runs on its own host and neither waits for the other:
+
+| Where | Pipeline | What runs |
+| --- | --- | --- |
+| GitHub | `.github/workflows/ci.yml` | `windows-latest`: fmt, clippy, test, release build |
+| GitHub | `.github/workflows/release.yml` | six platform packages -> the GitHub Release |
+| CNB | `.cnb.yml` (`main` push / PR) | Linux **amd64 + arm64**: fmt, clippy `-D warnings`, test, release build |
+| GitHub | `.github/workflows/sync-cnb.yml` | pushes CNB-only commits and tags to GitHub |
+| CNB | `.cnb.yml` (`crontab`, every 15 min) | pulls GitHub `main`, tags and Releases into CNB |
+
+Both directions are driven by `tools/sync_mirror.py`. Neither copies a token to
+the other platform: CNB uses the `CNB_TOKEN` its own pipeline injects, GitHub
+uses the workflow's `GITHUB_TOKEN`.
+
+- **Code** flows both ways. Whichever side is ahead wins; if both moved, the
+  script merges (never force-pushes), so repeated runs converge instead of
+  ping-ponging.
+- **Tags and Releases** flow GitHub -> CNB only. `release.yml` builds the six
+  packages there, so CNB mirrors those assets verbatim (with a sha256 check)
+  rather than competing with them.
+- A tag GitHub already has is reported and left alone, never rewritten: its
+  release assets were built from that commit.
+
+Nothing to do manually after a push. If you need it *now*, press "同步 GitHub"
+on the branch page on CNB (`.cnb/web_trigger.yml`) or run the workflow by hand.
+
+---
+
 ## Contributing
 
 Issues and PRs are welcome. Before submitting:
