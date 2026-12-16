@@ -8,6 +8,60 @@ All notable changes to PinSight are documented here. The format follows
 
 ### Added
 
+- **Deleting a capture is now undoable.** Both "delete selected" and the
+  per-capture delete move the files into `data_dir/trash` and the toast gains an
+  **Undo** button, held on screen for 10 s (the length Gmail gives its undo bar,
+  because 2.5 s is long enough to read "1 deleted" and far too short to react).
+  The toast reports how many files came back; a file whose original folder is
+  gone is restored into a recreated one, and a name clash gets a `-1`/`-2`
+  suffix rather than overwriting an older file. Trashed entries older than a
+  week are pruned at startup — it is a safety net, not a second gallery
+  (`src/trash.rs`, 5 unit tests).
+- **The history grid is grouped by day** (Today / Yesterday / This week / This
+  month / Earlier) instead of one flat reverse-chronological wall, so the
+  boundary between yesterday and last month is visible. Headers only appear
+  when there is more than one bucket.
+- **Clicking a gallery thumbnail opens it in the editor.** It used to pin, which
+  is not what clicking a picture does in any photo library and left the editor —
+  what the README promises — reachable only through the context menu. Pin and
+  delete moved to hover-only buttons in the tile's top-right corner, and a hover
+  tooltip now names the file and says how long ago it was taken.
+- **Hover-to-delete and hover-to-pin on gallery tiles** keep both actions one
+  click away without putting two more buttons on every thumbnail at rest.
+- **Window shortcuts.** The app had only *global* hotkeys: nothing was bound to
+  its own window, so changing page meant reaching for the mouse. `Ctrl+1…5`
+  (Cmd on macOS) switch Capture / History / Pins / GIF / Settings and `Ctrl+F`
+  jumps to the gallery with the caret in the search box. They are what every
+  tabbed app binds, they keep working with the caret in a text field, and they
+  are ignored while a modal owns the screen. Listed under Settings → Controls →
+  In-app shortcuts and in each nav entry's tooltip, because a shortcut nobody
+  can find does not exist.
+- **Drop an image file on the window** and it opens in the editor. The OS was
+  already handing us the path; nothing ever looked at it. Non-images are
+  rejected with the reason instead of being swallowed silently.
+- **The main window remembers its size.** It always reopened at 900×660, which
+  is cramped for a gallery of 168 px thumbnails. The inner size is sampled each
+  frame and written on exit (`ui_prefs.window_size`); restore clamps into
+  720×520 … 3840×2400, and a missing / zero / NaN value falls back to the
+  default instead of producing an unusable window.
+- **Empty states have a primary action.** An empty gallery was a single grey
+  sentence; it is now the same card shape as the empty Pins page — what the page
+  is for, plus the button that fills it. "No captures match the search" gained a
+  "Clear search" button, so a typo is one click from recovery instead of a
+  manual backspace.
+- **Relative ages now go to days.** The gallery tooltip reads ages for a folder
+  that can hold months of captures; anything past 24 h used to render as e.g.
+  "1080 h ago" (`ago_days` added to all 7 languages).
+
+### Changed
+
+- **The last-capture card's two hardcoded English controls are now localised**:
+  the bare `path` button became a copy-path icon button with a tooltip, and the
+  `×` became a labelled dismiss button. Both were untranslatable glyphs in every
+  language.
+- **The status-bar toast lifetime depends on what it offers**: 2.5 s for a plain
+  confirmation, 8 s for an error, 10 s when it carries an Undo.
+
 - **AI-era home (M1): capture → understand → act.** The home page now opens on a
   single hero action ("capture a region", with its shortcut) instead of seven
   equal tiles; the six secondary actions are grouped into "Start" and "Tools".
@@ -124,6 +178,15 @@ All notable changes to PinSight are documented here. The format follows
 
 ### Fixed
 
+- **Watermarks and text annotations no longer vanish on a box without Arial /
+  Segoe UI / DejaVu / Tahoma.** The text rasteriser only looked for those four
+  file names; when none of them was installed `resolve_path()` returned `None`
+  and the watermark was stamped with *no text on it* — silently, because a
+  missing face is not an error. The fallback list now also covers Liberation,
+  FreeSans, Noto Sans and WenQuanYi, the compiled-in UI subset closes the chain
+  as an absolute last resort, and the rasteriser now carries a *chain* of faces
+  instead of one: a Latin-only system face no longer turns a Chinese watermark
+  into tofu.
 - **CLI no longer aborts on hostile input.** `--region` width/height are now
   clamped to 16384 px (a huge value used to make the allocator abort under
   `panic=abort`), and `--filter blur:` / `rotate:` reject non-finite or
