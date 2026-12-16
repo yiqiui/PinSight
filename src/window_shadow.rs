@@ -19,6 +19,10 @@
 //! The geometry is kept in pure functions so it can be unit-tested on every
 //! platform; only `window_frame` touches Win32.
 
+// The DWM shadow insets (and the `expand` that applies them) only exist on
+// Windows; the synthetic frame is the portable path.
+#![cfg_attr(not(windows), allow(dead_code))]
+
 use crate::capture;
 use crate::decorate;
 use crate::util::PhysRect;

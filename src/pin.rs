@@ -13,13 +13,20 @@ use image::RgbaImage;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PinEvent {
     /// The user asked to copy the pin's text (a configured mouse gesture).
+    /// Only the Windows native pin window sends it.
+    #[cfg_attr(not(windows), allow(dead_code))]
     CopyText(u64),
     Close(u64),
     /// Right-click → Copy image: handled on the UI thread (clipboard).
+    /// Only the Windows native menu sends these three; the viewport pins on
+    /// other platforms have no context menu yet.
+    #[cfg_attr(not(windows), allow(dead_code))]
     Copy(u64),
     /// Right-click → Save as…: handled on the UI thread (file dialog).
+    #[cfg_attr(not(windows), allow(dead_code))]
     SaveAs(u64),
     /// A voice-pin was asked to play its attached audio (double-click or menu).
+    #[cfg_attr(not(windows), allow(dead_code))]
     Play(u64),
 }
 

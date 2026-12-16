@@ -516,6 +516,9 @@ pub fn cursor_screen_pos() -> Option<(i32, i32)> {
     }
 }
 
+// Only the Windows cursor-effects paths call this; on other platforms it is a
+// stub that exists for signature parity with the Windows build.
+#[cfg_attr(not(windows), allow(dead_code))]
 #[cfg(not(windows))]
 pub fn cursor_screen_pos() -> Option<(i32, i32)> {
     None
@@ -568,6 +571,7 @@ pub fn mouse_buttons_down() -> u8 {
     mask
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 #[cfg(not(windows))]
 pub fn mouse_buttons_down() -> u8 {
     0

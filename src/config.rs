@@ -780,6 +780,9 @@ impl Gesture {
         (self.modifier as u32) << 16 | (self.button as u32) << 8 | u32::from(self.double_click)
     }
 
+    // Only the Windows native pin window decodes a packed gesture; the
+    // viewport pins on other platforms have no gesture table yet.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn decode(value: u32) -> Self {
         let modifier = match (value >> 16) & 0xFF {
             1 => GestureMod::Ctrl,

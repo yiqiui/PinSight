@@ -844,6 +844,36 @@ MCP 模式日志固定写 stderr：
 
 ---
 
+## 两个仓库，一份源码
+
+PinSight 有两个镜像：[cnb.cool/yiqiui/PinSight](https://cnb.cool/yiqiui/PinSight) 与
+[github.com/yiqiui/PinSight](https://github.com/yiqiui/PinSight)，两边保持完全一致：
+同一个 `main`、同一批标签、同样的 Release 与同样的附件。
+
+各自的 CI 各跑各的，互不依赖：
+
+| 位置 | 流水线 | 跑什么 |
+| --- | --- | --- |
+| GitHub | `.github/workflows/ci.yml` | `windows-latest`：fmt、clippy、test、release 构建 |
+| GitHub | `.github/workflows/release.yml` | 六个平台的安装包 → GitHub Release |
+| CNB | `.cnb.yml`（`main` push / PR） | Linux **amd64 + arm64**：fmt、clippy `-D warnings`、test、release 构建 |
+| GitHub | `.github/workflows/sync-cnb.yml` | 把只在 CNB 上的提交与标签推回 GitHub |
+| CNB | `.cnb.yml`（定时任务，15 分钟一次） | 把 GitHub 的 `main`、标签和 Release 拉进 CNB |
+
+两个方向都由 `tools/sync_mirror.py` 驱动。任何一边都不需要把令牌复制到另一平台：
+CNB 用流水线自带的 `CNB_TOKEN`，GitHub 用工作流的 `GITHUB_TOKEN`。
+
+- **代码**双向流动。谁在前面就以谁为准；两边都动过就做一次合并（绝不强推），
+  因此反复执行只会收敛，不会来回覆盖。
+- **标签和 Release** 只从 GitHub 流向 CNB。六平台安装包由 `release.yml` 构建，
+  CNB 侧原样镜像这些附件（含 sha256 校验），而不是另起一套。
+- GitHub 上已存在的同名标签只会被报告、不会被改写——那边的 Release 附件是从该提交构建的。
+
+推送后不需要任何手工操作。想立刻同步，可以在 CNB 分支页点「同步 GitHub」
+（`.cnb/web_trigger.yml`），或手动跑一次工作流。
+
+---
+
 ## 贡献
 
 欢迎 Issue 与 PR。提交前请：

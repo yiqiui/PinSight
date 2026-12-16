@@ -1,0 +1,192 @@
+#!/usr/bin/env python3
+"""Exercise tools/sync_mirror.py's git half against throwaway local repos.
+
+The release mirror talks to the CNB API and is not covered here; everything
+that decides *what* gets pushed is. Run with:  python3 tools/test_sync_mirror.py
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SCRIPT = os.path.join(HERE, "sync_mirror.py")
+IDENTITY = {
+    "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+    "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid",
+}
+
+
+def git(cwd: str, *args: str, check: bool = True) -> subprocess.CompletedProcess:
+    # `-c commit.gpgsign=false`: the dev box may sign by default, the throwaway
+    # repos here have no key.
+    env = dict(os.environ, **IDENTITY)
+    proc = subprocess.run(
+        ["git", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", *args],
+        cwd=cwd, capture_output=True, text=True, env=env,
+    )
+    if check and proc.returncode != 0:
+        raise AssertionError(f"git {' '.join(args)} -> {proc.returncode}\n{proc.stderr}")
+    return proc
+
+
+def head(cwd: str, ref: str = "HEAD") -> str:
+    return git(cwd, "rev-parse", ref).stdout.strip()
+
+
+def commit(cwd: str, name: str, content: str, message: str) -> str:
+    with open(os.path.join(cwd, name), "w") as fh:
+        fh.write(content)
+    git(cwd, "add", name)
+    git(cwd, "commit", "-q", "-m", message)
+    return head(cwd)
+
+
+def run(direction: str, work: str, cnb: str, gh: str, *extra: str) -> subprocess.CompletedProcess:
+    env = dict(os.environ, **IDENTITY)
+    env["PINSIGHT_CNB_URL"] = cnb
+    env["PINSIGHT_GITHUB_URL"] = gh
+    return subprocess.run(
+        [sys.executable, SCRIPT, "--direction", direction, "--no-releases", *extra],
+        cwd=work, capture_output=True, text=True, env=env,
+    )
+
+
+def setup(root: str) -> tuple[str, str, str]:
+    """cnb bare, gh bare, and a work clone whose origin is cnb."""
+    cnb = os.path.join(root, "cnb.git")
+    gh = os.path.join(root, "gh.git")
+    work = os.path.join(root, "work")
+    git(root, "init", "-q", "--bare", "-b", "main", cnb)
+    git(root, "init", "-q", "--bare", "-b", "main", gh)
+    git(root, "init", "-q", "-b", "main", work)
+    git(work, "remote", "add", "origin", cnb)
+    commit(work, "a.txt", "one\n", "seed")
+    git(work, "push", "-q", "origin", "main")
+    git(work, "push", "-q", gh, "main")
+    return cnb, gh, work
+
+
+def check(cond: bool, msg: str) -> None:
+    print(("  ok   " if cond else "  FAIL ") + msg)
+    if not cond:
+        raise SystemExit(1)
+
+
+def test_fast_forward(root: str) -> None:
+    print("fast-forward: GitHub is ahead of CNB")
+    cnb, gh, work = setup(root)
+    # A second clone of GitHub makes a commit GitHub-only.
+    other = os.path.join(root, "other")
+    git(root, "clone", "-q", gh, other)
+    git(other, "checkout", "-q", "main")
+    upstream = commit(other, "b.txt", "from github\n", "gh: add b")
+    git(other, "push", "-q", "origin", "main")
+
+    r = run("to-cnb", work, cnb, gh)
+    check(r.returncode == 0, f"exit 0 (got {r.returncode})\n{r.stderr}")
+    check(head(cnb, "refs/heads/main") == upstream, "CNB main now equals GitHub's commit")
+
+    r = run("to-cnb", work, cnb, gh)
+    check(r.returncode == 0 and "identical" in r.stdout, "second run is a no-op")
+
+
+def test_merge(root: str) -> None:
+    print("merge: both sides moved, no overlap")
+    cnb, gh, work = setup(root)
+    other = os.path.join(root, "other")
+    git(root, "clone", "-q", gh, other)
+    git(other, "checkout", "-q", "main")
+    theirs = commit(other, "from-gh.txt", "gh\n", "gh: file")
+    git(other, "push", "-q", "origin", "main")
+
+    ours = commit(work, "from-cnb.txt", "cnb\n", "cnb: file")
+    git(work, "push", "-q", "origin", "main")
+    check(head(cnb, "refs/heads/main") == ours, "CNB is at the CNB-only commit")
+
+    r = run("to-cnb", work, cnb, gh)
+    check(r.returncode == 0, f"exit 0 (got {r.returncode})\n{r.stderr}")
+    merged = head(cnb, "refs/heads/main")
+    check(merged not in (ours, theirs), "a merge commit was pushed")
+    check(git(cnb, "merge-base", "--is-ancestor", ours, merged, check=False).returncode == 0, "keeps the CNB commit")
+    check(git(cnb, "merge-base", "--is-ancestor", theirs, merged, check=False).returncode == 0, "keeps the GitHub commit")
+
+    # After the merge CNB is ahead of GitHub (the reverse direction pushes it
+    # back), so a re-run must report "ahead" and create no further commit.
+    r = run("to-cnb", work, cnb, gh)
+    check(r.returncode == 0 and "ahead" in r.stdout, f"converges: re-run pulls nothing\n{r.stdout}")
+    check(head(cnb, "refs/heads/main") == merged, "and pushes nothing")
+
+
+def test_conflict(root: str) -> None:
+    print("conflict: both sides edited the same line")
+    cnb, gh, work = setup(root)
+    other = os.path.join(root, "other")
+    git(root, "clone", "-q", gh, other)
+    git(other, "checkout", "-q", "main")
+    commit(other, "a.txt", "github wins\n", "gh: rewrite a")
+    git(other, "push", "-q", "origin", "main")
+
+    commit(work, "a.txt", "cnb wins\n", "cnb: rewrite a")
+    git(work, "push", "-q", "origin", "main")
+    before = head(cnb, "refs/heads/main")
+
+    r = run("to-cnb", work, cnb, gh)
+    check(r.returncode == 3, f"exits 3 on conflict (got {r.returncode})")
+    check("a.txt" in r.stderr, "names the conflicted file")
+    check(head(cnb, "refs/heads/main") == before, "CNB main is untouched")
+    check(os.path.exists(os.path.join(work, ".git", "MERGE_HEAD")) is False, "no merge left in progress")
+
+
+def test_tags(root: str) -> None:
+    print("tags: GitHub -> CNB, GitHub's own tags never rewritten")
+    cnb, gh, work = setup(root)
+    git(work, "tag", "v1.0.0")
+    git(work, "push", "-q", "origin", "refs/tags/v1.0.0")
+    check(git(gh, "tag", "-l").stdout.strip() == "", "GitHub has no tag yet")
+
+    # to-github runs where origin IS GitHub (that is how GitHub Actions checks
+    # out), so drive it from a clone of the GitHub remote.
+    other = os.path.join(root, "other")
+    if not os.path.isdir(other):
+        git(root, "clone", "-q", gh, other)
+
+    # CNB has v1.0.0 and GitHub does not -> it is pushed.
+    r = run("to-github", other, cnb, gh)
+    check(r.returncode == 0, f"exit 0 (got {r.returncode})\n{r.stderr}")
+    check(git(gh, "rev-parse", "refs/tags/v1.0.0").stdout.strip() == head(work), "tag arrived on GitHub")
+
+    # to-cnb: GitHub has v1.1.0 only -> it is pushed to CNB.
+    git(other, "checkout", "-q", "main")
+    commit(other, "c.txt", "c\n", "gh: c")
+    git(other, "push", "-q", "origin", "main")
+    git(other, "tag", "v1.1.0")
+    git(other, "push", "-q", "origin", "refs/tags/v1.1.0")
+
+    r = run("to-cnb", work, cnb, gh)
+    check(r.returncode == 0, f"exit 0 (got {r.returncode})\n{r.stderr}")
+    check(git(cnb, "rev-parse", "refs/tags/v1.1.0").stdout.strip() == head(other), "v1.1.0 mirrored to CNB")
+
+    # A CNB tag at a different commit must not overwrite GitHub's. Point it at
+    # the seed commit, which both sides still have and which is not v1.1.0.
+    git(cnb, "update-ref", "refs/tags/v1.1.0", head(other, "HEAD~1"))
+    gh_tag = git(gh, "rev-parse", "refs/tags/v1.1.0").stdout.strip()
+    r = run("to-github", other, cnb, gh)
+    check(r.returncode == 0, f"exit 0 (got {r.returncode})\n{r.stderr}")
+    check(git(gh, "rev-parse", "refs/tags/v1.1.0").stdout.strip() == gh_tag, "GitHub tag left alone")
+    check("left alone" in r.stdout or "already has" in r.stdout, f"and reported\n{r.stdout}")
+
+
+def main() -> int:
+    for fn in (test_fast_forward, test_merge, test_conflict, test_tags):
+        with tempfile.TemporaryDirectory(prefix="pinsight-sync-") as root:
+            fn(root)
+    print("\nall sync tests passed")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
