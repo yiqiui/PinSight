@@ -875,8 +875,11 @@ PinSight 有两个镜像：[cnb.cool/yiqiui/PinSight](https://cnb.cool/yiqiui/Pi
 CNB 需要 GitHub 的写权限，所以令牌只放在 CNB 这一侧；GitHub 那边除了自己的
 CI 和 Release 工作流，什么都不跑。
 
-1. 建一个 **fine-grained PAT**，只勾 `yiqiui/PinSight` 的 **Contents: read
-   and write**（不需要别的权限）。
+1. 建一个 **fine-grained PAT**，勾 `yiqiui/PinSight` 的 **Contents: read
+   and write** 和 **Workflows: read and write**。Workflows 实际是必须的：同步要
+   把 `.github/workflows/ci.yml` 的改动推过去，缺这项权限 GitHub 会拒收
+   （`refusing to allow a Personal Access Token to create or update workflow
+   ... without workflow scope`）。
 2. 存到 CNB 的 **密钥仓库**（不要提交进本仓库）：
 
    ```yaml
@@ -886,10 +889,17 @@ CI 和 Release 工作流，什么都不跑。
    allow_branches: main                 # 只允许 main 分支读
    ```
 
-3. 没别的了。`.cnb.yml` 只在推 GitHub 的那一个 stage 里 `imports` 这个文件，
-   令牌只会出现在需要它的那个任务的环境变量里。文件或令牌缺失时，该 stage 会
-   立刻失败并报 `GetResourceAccess: not found` 或 `GITHUB_SYNC_TOKEN is
-   empty`；CI 任务和 GitHub → CNB 的拉取不受影响。
+3. 没别的了。`.cnb.yml` 只在需要访问 GitHub 的两个 stage（推 GitHub、镜像
+   Release）里 `imports` 这个文件，令牌只会出现在需要它的那个任务的环境变量里。
+   文件或令牌缺失时，这两个 stage 会立刻失败并报 `GetResourceAccess: not
+   found` 或 `GITHUB_SYNC_TOKEN is empty`；CI 任务和 GitHub → CNB 的拉取不受
+   影响。
+
+   镜像 Release 这一步除了下载要用它，配额也离不开它：未认证的
+   `api.github.com` 每 IP 每小时只有 60 次，CNB 的 runner 还是共用 IP，于是镜像
+   会悄悄落后，而且仍然 exit 0。带上令牌是每小时 5000 次，被拒也会直接报错
+   （`GitHub releases list refused ... even with GITHUB_SYNC_TOKEN set`），不再
+   静默跳过。
 
 推送后不需要任何手工操作。想立刻同步，在 CNB 分支页点「双向同步」
 （`.cnb/web_trigger.yml`）。
