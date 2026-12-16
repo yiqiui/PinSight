@@ -23,6 +23,7 @@
 //! - `hotkeys`  — global hotkey registration
 //! - `mcp`      — MCP stdio server
 
+mod ai;
 mod annotate;
 mod app;
 mod app_keys;

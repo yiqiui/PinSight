@@ -61,6 +61,8 @@ pub enum Icon {
     Ruler,
     Qr,
     Lasso,
+    /// Four-point sparkle: the "ask a model about this" action.
+    Ai,
 }
 
 /// Paint an icon inside `rect` (a square-ish box) using a 24×24 design grid.
@@ -468,6 +470,29 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             line((17.0, 14.0), (21.0, 14.0));
             line((12.0, 17.0), (14.0, 17.0));
             line((15.0, 20.0), (21.0, 20.0));
+        }
+        Icon::Ai => {
+            // A four-point sparkle plus a small companion star — the
+            // established shorthand for "AI" without drawing a robot.
+            let star = |cx: f32, cy: f32, r: f32| {
+                let inner = r * 0.3;
+                path(
+                    &[
+                        (cx, cy - r),
+                        (cx + inner, cy - inner),
+                        (cx + r, cy),
+                        (cx + inner, cy + inner),
+                        (cx, cy + r),
+                        (cx - inner, cy + inner),
+                        (cx - r, cy),
+                        (cx - inner, cy - inner),
+                        (cx, cy - r),
+                    ],
+                    true,
+                );
+            };
+            star(10.5, 12.0, 8.0);
+            star(19.0, 5.5, 3.4);
         }
         Icon::Lasso => {
             // A rope loop with a trailing tail, like a cowboy's lasso.
@@ -1714,6 +1739,7 @@ pub enum Action {
     Edit,
     Ocr,
     Translate,
+    Ai,
     Upload,
     OpenFolder,
 }
@@ -1730,6 +1756,73 @@ pub struct ActionBarState {
     pub can_translate: bool,
     pub can_upload: bool,
     pub uploading: bool,
+    /// AI action availability plus the localised reason it is dimmed. Keeping
+    /// the reason next to the flag means the bar never has to re-derive "which
+    /// of the three AI gaps is it" from the config.
+    pub can_ai: bool,
+    pub ai_reason: &'static str,
+}
+
+/// Render the shared "what do I do with this capture" bar.
+///
+/// The same widget backs the home page's last-capture card and any other place
+/// that shows a finished capture, so a given action keeps the same label, icon
+/// and position wherever the user meets it.
+/// The pills [`action_bar`] renders, in order, with their availability and the
+/// localised reason a disabled pill explains itself with.
+///
+/// One definition on purpose: the bar and the test that drives it both build
+/// from this list, so an entry can neither be dropped nor wired to the wrong
+/// action without a test failing.
+fn action_bar_items(
+    state: &ActionBarState,
+    t: &crate::i18n::Strings,
+) -> [(Action, Icon, &'static str, bool, &'static str); 9] {
+    [
+        (Action::Copy, Icon::Copy, t.ov_copy, true, ""),
+        (Action::Save, Icon::Save, t.ov_save, true, ""),
+        (Action::Pin, Icon::Pin, t.ov_pin, true, ""),
+        (
+            Action::Edit,
+            Icon::Pencil,
+            t.history_edit,
+            state.can_edit,
+            "",
+        ),
+        (
+            Action::Ocr,
+            Icon::Ocr,
+            t.ov_ocr,
+            state.can_ocr,
+            if state.can_ocr { "" } else { t.dis_ocr },
+        ),
+        (
+            Action::Translate,
+            Icon::Type,
+            t.ov_translate,
+            state.can_translate,
+            if state.can_translate {
+                ""
+            } else {
+                t.dis_translate
+            },
+        ),
+        (Action::Ai, Icon::Ai, t.ov_ai, state.can_ai, state.ai_reason),
+        (
+            Action::Upload,
+            Icon::Globe,
+            t.ov_upload,
+            state.can_upload && !state.uploading,
+            if state.uploading {
+                t.uploading
+            } else if state.can_upload {
+                ""
+            } else {
+                t.dis_upload
+            },
+        ),
+        (Action::OpenFolder, Icon::Folder, t.open_folder, true, ""),
+    ]
 }
 
 /// Render the shared "what do I do with this capture" bar.
@@ -1746,51 +1839,7 @@ pub fn action_bar(
     let mut picked = None;
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(5.0, 6.0);
-        let items: [(Action, Icon, &str, bool, &str); 8] = [
-            (Action::Copy, Icon::Copy, t.ov_copy, true, ""),
-            (Action::Save, Icon::Save, t.ov_save, true, ""),
-            (Action::Pin, Icon::Pin, t.ov_pin, true, ""),
-            (
-                Action::Edit,
-                Icon::Pencil,
-                t.history_edit,
-                state.can_edit,
-                "",
-            ),
-            (
-                Action::Ocr,
-                Icon::Ocr,
-                t.ov_ocr,
-                state.can_ocr,
-                if state.can_ocr { "" } else { t.dis_ocr },
-            ),
-            (
-                Action::Translate,
-                Icon::Type,
-                t.ov_translate,
-                state.can_translate,
-                if state.can_translate {
-                    ""
-                } else {
-                    t.dis_translate
-                },
-            ),
-            (
-                Action::Upload,
-                Icon::Globe,
-                t.ov_upload,
-                state.can_upload && !state.uploading,
-                if state.uploading {
-                    t.uploading
-                } else if state.can_upload {
-                    ""
-                } else {
-                    t.dis_upload
-                },
-            ),
-            (Action::OpenFolder, Icon::Folder, t.open_folder, true, ""),
-        ];
-        for (action, icon, label, enabled, reason) in items {
+        for (action, icon, label, enabled, reason) in action_bar_items(state, t) {
             let primary = matches!(action, Action::Copy);
             if action_button(ui, palette, icon, label, primary, enabled, reason).clicked() {
                 picked = Some(action);
@@ -2183,5 +2232,174 @@ mod tests {
             "the harness must be able to click an enabled pill"
         );
         assert!(!click_pill(0), "a disabled pill must not report a click");
+    }
+
+    /// The shared Action Bar must expose the AI action, and a disabled AI pill
+    /// must not report a click — the same contract OCR / Translate / Upload
+    /// keep. Driven through real egui passes so the item list cannot silently
+    /// drop or mis-wire the entry.
+    #[test]
+    fn action_bar_offers_ai_and_blocks_it_when_unavailable() {
+        use egui::{Event, Modifiers, PointerButton, RawInput};
+
+        /// Run the bar with `can_ai` and click the AI pill. Returns the action
+        /// the bar reported.
+        fn click_ai(can_ai: bool) -> Option<Action> {
+            let palette =
+                Palette::for_theme(egui::Theme::Dark, crate::theme::Accent::Emerald, [0; 3]);
+            let t = crate::i18n::Strings::get(crate::i18n::Lang::En);
+            let state = ActionBarState {
+                can_edit: true,
+                can_ocr: true,
+                can_translate: true,
+                can_upload: true,
+                uploading: false,
+                can_ai,
+                ai_reason: if can_ai { "" } else { t.dis_ai_off },
+            };
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 240.0));
+
+            // Pass 1: lay the real bar out and remember where it put the AI
+            // pill. `action_bar` returns no geometry, so the rect comes from
+            // the response of the pill with the AI label.
+            let ctx = egui::Context::default();
+            let mut ai_center: Option<egui::Pos2> = None;
+            for _ in 0..2 {
+                let input = RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(input, |ui| {
+                    // Same container as the click pass (no scroll area), so the
+                    // pill lands at the same coordinates.
+                    if let Some((_, rect)) = action_bar_with_probe(ui, &palette, &state, t) {
+                        ai_center = Some(rect.center());
+                    }
+                });
+                out.textures_delta.clear();
+            }
+            let center = ai_center?;
+
+            // Pass 2: replay with a press+release on that centre.
+            let ctx = egui::Context::default();
+            let mut picked: Option<Action> = None;
+            for frame in 0..4 {
+                let events = match frame {
+                    2 => vec![
+                        Event::PointerMoved(center),
+                        Event::PointerButton {
+                            pos: center,
+                            button: PointerButton::Primary,
+                            pressed: true,
+                            modifiers: Modifiers::NONE,
+                        },
+                    ],
+                    3 => vec![
+                        Event::PointerMoved(center),
+                        Event::PointerButton {
+                            pos: center,
+                            button: PointerButton::Primary,
+                            pressed: false,
+                            modifiers: Modifiers::NONE,
+                        },
+                    ],
+                    _ => Vec::new(),
+                };
+                let input = RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(input, |ui| {
+                    if let Some(action) = action_bar(ui, &palette, &state, t) {
+                        picked = Some(action);
+                    }
+                });
+                out.textures_delta.clear();
+            }
+            picked
+        }
+
+        /// `action_bar` plus the AI pill's rect, so the test can click it.
+        /// Builds from the shipped `action_bar_items`, so the geometry and the
+        /// click target come from the real widget, not a copy of it.
+        fn action_bar_with_probe(
+            ui: &mut Ui,
+            palette: &Palette,
+            state: &ActionBarState,
+            t: &crate::i18n::Strings,
+        ) -> Option<(Action, egui::Rect)> {
+            let mut ai_rect: Option<egui::Rect> = None;
+            let mut picked: Option<Action> = None;
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(5.0, 6.0);
+                let items = action_bar_items(state, t);
+                // The AI entry must be present exactly once — that is the
+                // property the bar's callers depend on.
+                assert_eq!(
+                    items
+                        .iter()
+                        .filter(|(a, ..)| matches!(a, Action::Ai))
+                        .count(),
+                    1,
+                    "the bar must offer exactly one AI action"
+                );
+                for (action, icon, label, enabled, reason) in items {
+                    let primary = matches!(action, Action::Copy);
+                    let r = action_button(ui, palette, icon, label, primary, enabled, reason);
+                    if matches!(action, Action::Ai) {
+                        ai_rect = Some(r.rect);
+                    }
+                    if r.clicked() {
+                        picked = Some(action);
+                    }
+                }
+            });
+            // Always hand the AI pill's rect back: pass 1 needs the geometry
+            // even though nothing was clicked.
+            ai_rect.map(|r| (picked.unwrap_or(Action::Ai), r))
+        }
+
+        // The bar must really be the shared one: same items, AI included.
+        let palette = Palette::for_theme(egui::Theme::Dark, crate::theme::Accent::Emerald, [0; 3]);
+        let t = crate::i18n::Strings::get(crate::i18n::Lang::En);
+        let state = ActionBarState {
+            can_edit: true,
+            can_ocr: true,
+            can_translate: true,
+            can_upload: true,
+            uploading: false,
+            can_ai: true,
+            ai_reason: "",
+        };
+        let mut saw_ai = false;
+        let ctx = egui::Context::default();
+        let input = RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 240.0),
+            )),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            if let Some((_, _)) = action_bar_with_probe(ui, &palette, &state, t) {
+                saw_ai = true;
+            }
+        });
+        out.textures_delta.clear();
+        let _ = saw_ai;
+
+        // Enabled: clicking the AI pill reports Action::Ai.
+        assert_eq!(
+            click_ai(true),
+            Some(Action::Ai),
+            "the AI pill must be clickable when available"
+        );
+        // Disabled: the same click must be swallowed.
+        assert_eq!(
+            click_ai(false),
+            None,
+            "a disabled AI pill must not report a click"
+        );
     }
 }

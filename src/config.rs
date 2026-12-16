@@ -52,6 +52,8 @@ pub enum SettingsTab {
     #[serde(alias = "Hotkeys")]
     Controls,
     Updates,
+    /// Vision-model analysis and the MCP server.
+    Ai,
     About,
 }
 
@@ -332,7 +334,19 @@ pub struct Config {
     /// Prefer the SDR (GDI) capture path on displays running in HDR mode,
     /// where the WGC pipeline returns washed-out frames.
     pub hdr_fix: bool,
+    // ---- AI + MCP ----------------------------------------------------------
+    /// Start the MCP stdio server together with the GUI, so an AI client that
+    /// launches/attaches to PinSight can call the tools without a manual
+    /// `--mcp` flag. `--mcp` still works and is unaffected.
     pub mcp_enabled: bool,
+    /// Serve the same MCP tools over HTTP on the loopback interface, for
+    /// clients that cannot spawn a stdio child process.
+    pub mcp_http_enabled: bool,
+    /// TCP port for that loopback endpoint (127.0.0.1 only).
+    pub mcp_http_port: u16,
+    /// Vision-model settings behind the "AI" action. See [`AiPrefs`].
+    #[serde(default)]
+    pub ai: AiPrefs,
     // ---- upload ------------------------------------------------------------
     /// Generic image upload backend (HTTP to a configured URL, or a local
     /// folder copy). Disabled by default; see [`UploadConfig`].
@@ -526,6 +540,97 @@ pub struct Config {
     // ---- UI / onboarding (M1) --------------------------------------------
     #[serde(default)]
     pub ui_prefs: UiPrefs,
+}
+
+/// Default TCP port for the loopback MCP endpoint. High enough to stay out of
+/// the way of dev servers, and stable so a client config can be written once.
+pub fn default_mcp_http_port() -> u16 {
+    8712
+}
+
+/// Vision-model settings behind the "AI" action (overlay pill, home Action Bar,
+/// `pinsight ai`, MCP `ai_analyze`). Any OpenAI-compatible endpoint works, so
+/// the same block covers OpenAI, OpenRouter, DashScope/Qwen-VL, Zhipu, and a
+/// local Ollama or LM Studio server.
+///
+/// `#[serde(default)]` + `Default` keep older `config.json` files loadable: the
+/// whole block is simply filled in with defaults when it is missing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AiPrefs {
+    /// Master switch. When off the AI action stays visible but dimmed, with the
+    /// reason on hover (same contract as OCR / Translate / Upload).
+    pub enabled: bool,
+    /// Base URL of the OpenAI-compatible API, e.g. `https://api.openai.com/v1`.
+    pub base_url: String,
+    /// Bearer token. May be empty for a loopback endpoint (Ollama, LM Studio).
+    pub api_key: String,
+    /// Model id, e.g. `gpt-4o-mini`, `qwen-vl-plus`, `llama3.2-vision`.
+    pub model: String,
+    /// Instruction sent with the image. Empty = the built-in default prompt.
+    pub prompt: String,
+    /// Answer length cap passed through as `max_tokens`.
+    pub max_tokens: u32,
+    /// Longest side (px) the image is scaled to before it is uploaded.
+    pub max_side: u32,
+    /// HTTP timeout in seconds.
+    pub timeout_secs: u32,
+    /// Attach the offline-OCR text of the selection as extra context.
+    pub include_ocr: bool,
+}
+
+/// Used when [`AiPrefs::prompt`] is empty: it asks for the three things a
+/// screenshot tool's user actually wants — what this is, what matters, what to
+/// do next — in a shape that fits a small panel.
+pub const DEFAULT_AI_PROMPT: &str = "Describe what this screenshot shows in one short sentence, then list up to 3 key points worth acting on.";
+
+impl AiPrefs {
+    /// The prompt actually sent (the configured one, or the built-in default).
+    pub fn effective_prompt(&self) -> &str {
+        if self.prompt.trim().is_empty() {
+            DEFAULT_AI_PROMPT
+        } else {
+            self.prompt.as_str()
+        }
+    }
+
+    /// Whether the AI action can run at all. Mirrors
+    /// `TranslatePrefs::is_configured`: loopback endpoints need no key.
+    pub fn is_configured(&self) -> bool {
+        self.enabled && crate::ai::is_usable(&self.base_url, &self.api_key, &self.model)
+    }
+
+    /// Why [`AiPrefs::is_configured`] is false, as an i18n-independent tag the
+    /// UI maps to a localised reason string.
+    pub fn blocked_reason(&self) -> Option<&'static str> {
+        if !self.enabled {
+            return Some("off");
+        }
+        if !self.base_url.trim().starts_with("http") || self.model.trim().is_empty() {
+            return Some("config");
+        }
+        if self.api_key.trim().is_empty() && !crate::ai::is_usable(&self.base_url, "", &self.model)
+        {
+            return Some("key");
+        }
+        None
+    }
+}
+
+impl Default for AiPrefs {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            base_url: "https://api.openai.com/v1".into(),
+            api_key: String::new(),
+            model: "gpt-4o-mini".into(),
+            prompt: String::new(),
+            max_tokens: 512,
+            max_side: 1280,
+            timeout_secs: 60,
+            include_ocr: true,
+        }
+    }
 }
 
 /// UI preferences for the AI-era home layout (M1). serde-defaulted for compat.
@@ -959,6 +1064,9 @@ impl Default for Config {
             long_max_frames: 400,
             hdr_fix: true,
             mcp_enabled: false,
+            mcp_http_enabled: false,
+            mcp_http_port: default_mcp_http_port(),
+            ai: AiPrefs::default(),
             upload: UploadConfig::default(),
             automation: AutomationConfig::default(),
             theme: ThemeMode::System,
@@ -1659,6 +1767,111 @@ mod tests {
         // home layout on and the onboarding card visible.
         assert!(cfg.ui_prefs.home_layout_v2);
         assert!(!cfg.ui_prefs.onboarding_done);
+        // The AI + MCP block ships too, so a copy-paste config documents it.
+        assert!(!cfg.ai.enabled);
+        assert_eq!(cfg.ai.base_url, "https://api.openai.com/v1");
+        assert!(cfg.ai.max_side > 0);
+        assert_eq!(cfg.mcp_http_port, default_mcp_http_port());
+    }
+
+    #[test]
+    fn ai_prefs_defaults_and_config_gate() {
+        let mut prefs = AiPrefs::default();
+        // Off by default: no silent network calls on a fresh install.
+        assert!(!prefs.enabled);
+        assert!(!prefs.is_configured());
+        assert_eq!(prefs.blocked_reason(), Some("off"));
+
+        prefs.enabled = true;
+        // Enabled but keyless against a remote endpoint is still blocked.
+        assert!(!prefs.is_configured());
+        assert_eq!(prefs.blocked_reason(), Some("key"));
+
+        prefs.api_key = "sk-test".into();
+        assert!(prefs.is_configured());
+        assert_eq!(prefs.blocked_reason(), None);
+
+        // A loopback endpoint (Ollama / LM Studio) needs no key.
+        let local = AiPrefs {
+            enabled: true,
+            base_url: "http://127.0.0.1:11434/v1".into(),
+            api_key: String::new(),
+            model: "llama3.2-vision".into(),
+            ..AiPrefs::default()
+        };
+        assert!(local.is_configured());
+        assert_eq!(local.blocked_reason(), None);
+
+        // Enabled but no model / no usable URL reports the config gap.
+        let no_model = AiPrefs {
+            enabled: true,
+            api_key: "sk-test".into(),
+            model: "  ".into(),
+            ..AiPrefs::default()
+        };
+        assert_eq!(no_model.blocked_reason(), Some("config"));
+        let no_url = AiPrefs {
+            enabled: true,
+            api_key: "sk-test".into(),
+            base_url: "api.openai.com".into(),
+            ..AiPrefs::default()
+        };
+        assert_eq!(no_url.blocked_reason(), Some("config"));
+    }
+
+    #[test]
+    fn ai_prompt_falls_back_to_the_builtin_default() {
+        let prefs = AiPrefs::default();
+        assert_eq!(prefs.effective_prompt(), DEFAULT_AI_PROMPT);
+        let custom = AiPrefs {
+            prompt: "  read the numbers  ".into(),
+            ..AiPrefs::default()
+        };
+        assert_eq!(custom.effective_prompt(), "  read the numbers  ");
+        let blank = AiPrefs {
+            prompt: "   ".into(),
+            ..AiPrefs::default()
+        };
+        assert_eq!(blank.effective_prompt(), DEFAULT_AI_PROMPT);
+    }
+
+    #[test]
+    fn config_without_ai_block_still_loads() {
+        // Configs written before the AI/MCP settings existed must keep loading:
+        // the block is serde-defaulted, so a missing key cannot fail the parse.
+        let legacy = r#"{"image_quality": 80, "mcp_enabled": true}"#;
+        let cfg: Config = serde_json::from_str(legacy).unwrap();
+        assert_eq!(cfg.image_quality, 80);
+        assert!(cfg.mcp_enabled, "the legacy flag is preserved");
+        assert!(!cfg.ai.enabled);
+        assert_eq!(cfg.ai.base_url, "https://api.openai.com/v1");
+        assert_eq!(cfg.mcp_http_port, default_mcp_http_port());
+        assert!(!cfg.mcp_http_enabled);
+    }
+
+    #[test]
+    fn ai_block_round_trips_through_json() {
+        let cfg = Config {
+            ai: AiPrefs {
+                enabled: true,
+                base_url: "http://127.0.0.1:11434/v1".into(),
+                api_key: String::new(),
+                model: "llava".into(),
+                prompt: "what is on screen".into(),
+                max_tokens: 256,
+                max_side: 768,
+                timeout_secs: 30,
+                include_ocr: false,
+            },
+            mcp_http_enabled: true,
+            mcp_http_port: 9999,
+            ..Config::default()
+        };
+        let text = serde_json::to_string(&cfg).unwrap();
+        let back: Config = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.ai, cfg.ai);
+        assert!(back.mcp_http_enabled);
+        assert_eq!(back.mcp_http_port, 9999);
     }
 
     #[test]
