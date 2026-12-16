@@ -39,6 +39,7 @@ enum LastEdit {
     Annotate,
     Ocr,
     Translate,
+    Ai,
 }
 
 /// A success toast is a confirmation, an error toast is something to read, so
@@ -293,6 +294,27 @@ pub struct PinSightApp {
     last_trim: std::time::Instant,
     tr: Translator,
     mcp_handle: Option<McpHandle>,
+    /// Loopback HTTP MCP endpoint, when the setting is on and the bind worked.
+    mcp_http: Option<mcp::McpHttp>,
+    /// Why the HTTP endpoint is not running, if the user asked for it and it
+    /// failed (port in use, permission, …).
+    mcp_http_error: Option<String>,
+    /// Requests answered by the MCP server(s) this session.
+    mcp_requests: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    /// Repaint hook handed to MCP transports started later from the settings.
+    mcp_wake: mcp::Wake,
+    /// The stdio toggle was switched off while the server is still running: the
+    /// thread is blocked on stdin and only a restart actually stops it.
+    mcp_stdio_needs_restart: bool,
+    /// In-flight "test connection" job for the AI tab, plus its settled result:
+    /// `(ok, message)`. The flag is kept separately because a success is judged
+    /// by more than the text, and the text is localised — comparing against an
+    /// i18n string breaks the moment the language changes mid-test.
+    ai_test_rx: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
+    ai_test_result: Option<(bool, String)>,
+    /// Sender half of the MCP -> UI channel, kept so a transport can be started
+    /// from the settings page without restarting the app.
+    ui_tx: Sender<UiCommand>,
     ui_rx: Option<Receiver<UiCommand>>,
     capture: Option<CaptureSession>,
     pins: Vec<Pin>,
@@ -509,11 +531,47 @@ impl PinSightApp {
         }
 
         let (ui_tx, ui_rx) = std::sync::mpsc::channel();
-        let mcp_handle = if mcp_mode {
-            Some(mcp::start(ui_tx, config.save_dir.clone()))
+        // Two ways to expose the tools: the stdio server (the `--mcp` flag, or
+        // the "start with the GUI" setting so an AI client that launches
+        // PinSight can call them without a flag) and the loopback HTTP endpoint.
+        let mcp_stdio = mcp_mode || config.mcp_enabled;
+        let mcp_requests = mcp::new_counter();
+        // Repaint hook: an MCP request that arrives while the window is idle
+        // must be picked up straight away, or it sits in the channel until the
+        // next unrelated repaint and the client times out.
+        let mcp_wake: mcp::Wake = {
+            let ctx = cc.egui_ctx.clone();
+            std::sync::Arc::new(move || ctx.request_repaint())
+        };
+        let wake_for_call = Some(mcp_wake.clone());
+        let mcp_handle = if mcp_stdio {
+            Some(mcp::start(
+                ui_tx.clone(),
+                config.save_dir.clone(),
+                mcp_requests.clone(),
+                wake_for_call.clone(),
+            ))
         } else {
             None
         };
+        let (mcp_http, mcp_http_error) = if config.mcp_http_enabled {
+            match mcp::start_http(
+                ui_tx.clone(),
+                config.save_dir.clone(),
+                config.mcp_http_port,
+                mcp_requests.clone(),
+                false,
+                wake_for_call,
+            ) {
+                Ok(http) => (Some(http), None),
+                Err(err) => (None, Some(err.to_string())),
+            }
+        } else {
+            (None, None)
+        };
+        // The UI command channel stays alive for the whole session even when
+        // no MCP transport is running: the settings page can start one later
+        // without a restart, and polling an empty channel costs nothing.
         let (pin_tx, pin_rx) = std::sync::mpsc::channel();
 
         let settings_tab = config.settings_tab;
@@ -538,7 +596,15 @@ impl PinSightApp {
             hotkeys,
             tr,
             mcp_handle,
-            ui_rx: if mcp_mode { Some(ui_rx) } else { None },
+            mcp_http,
+            mcp_http_error,
+            mcp_requests,
+            mcp_wake,
+            mcp_stdio_needs_restart: false,
+            ai_test_rx: None,
+            ai_test_result: None,
+            ui_rx: Some(ui_rx),
+            ui_tx,
             capture: None,
             pins: Vec::new(),
             pin_tx,
@@ -1488,6 +1554,8 @@ impl PinSightApp {
                                 translate_proxy: crate::update::proxy_url(&self.config),
                                 ocr_export_dir: self.config.save_dir.clone(),
                                 upload_enabled: self.config.upload.enabled,
+                                ai: self.config.ai.clone(),
+                                ai_proxy: crate::update::proxy_url(&self.config),
                             };
                             self.capture = Some(session);
                         }
@@ -1696,6 +1764,8 @@ impl PinSightApp {
                                 translate_proxy: crate::update::proxy_url(&self.config),
                                 ocr_export_dir: self.config.save_dir.clone(),
                                 upload_enabled: self.config.upload.enabled,
+                                ai: self.config.ai.clone(),
+                                ai_proxy: crate::update::proxy_url(&self.config),
                             };
                             // Skip the selection phase: the detected control rect
                             // is already the region, so the editor opens straight
@@ -1915,17 +1985,19 @@ impl PinSightApp {
                     let _ = reply.send(Err("not recording".into()));
                 }
             },
+            UiCommand::AiConfig { reply } => {
+                let _ = reply.send(Ok((
+                    self.config.ai.clone(),
+                    crate::update::proxy_url(&self.config),
+                )));
+            }
             UiCommand::Status { reply } => {
                 let status = StatusInfo {
                     version: env!("CARGO_PKG_VERSION").to_string(),
                     pins: self.pins.len(),
                     recording: self.record_job.is_some(),
                     save_dir: self.config.save_dir.display().to_string(),
-                    mcp_requests: self
-                        .mcp_handle
-                        .as_ref()
-                        .map(|h| h.requests.load(std::sync::atomic::Ordering::Relaxed))
-                        .unwrap_or(0),
+                    mcp_requests: self.mcp_requests.load(std::sync::atomic::Ordering::Relaxed),
                 };
                 let _ = reply.send(Ok(status));
             }
@@ -1933,6 +2005,30 @@ impl PinSightApp {
     }
 
     fn poll_jobs(&mut self, ctx: &egui::Context) {
+        if self.ai_test_rx.is_some() {
+            let outcome = self
+                .ai_test_rx
+                .as_ref()
+                .map(|rx| rx.try_recv())
+                .unwrap_or(Err(std::sync::mpsc::TryRecvError::Disconnected));
+            match outcome {
+                Ok(Ok(_)) => {
+                    self.ai_test_result = Some((true, self.tr.tr.ai_test_ok.to_string()));
+                    self.ai_test_rx = None;
+                }
+                Ok(Err(err)) => {
+                    self.ai_test_result = Some((false, crate::ai::ai_error_text(&err, self.tr.tr)));
+                    self.ai_test_rx = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.ai_test_result = Some((false, self.tr.tr.ai_err_response.to_string()));
+                    self.ai_test_rx = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(Duration::from_millis(120));
+                }
+            }
+        }
         if let Some(mut job) = self.long_job.take() {
             match job.poll() {
                 Some(LongShotUpdate::Finished { image, truncated }) => {
@@ -4783,7 +4879,7 @@ impl PinSightApp {
                     .size(ui::scaled(ui, 10.0))
                     .color(p.text_weak),
             );
-            if self.mcp_handle.is_some() {
+            if self.mcp_active() {
                 let (rect, _) =
                     ui.allocate_exact_size(egui::vec2(20.0, 12.0), egui::Sense::hover());
                 ui.painter().circle_filled(rect.center(), 3.5, p.success);
@@ -4808,7 +4904,7 @@ impl PinSightApp {
                 );
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let (text, color) = if self.mcp_handle.is_some() {
+                let (text, color) = if self.mcp_active() {
                     (self.tr.tr.mcp_on, p.success)
                 } else {
                     (self.tr.tr.mcp_off, p.text_weak)
@@ -5386,6 +5482,8 @@ impl PinSightApp {
             translate_proxy: crate::update::proxy_url(&self.config),
             ocr_export_dir: self.config.save_dir.clone(),
             upload_enabled: self.config.upload.enabled,
+            ai: self.config.ai.clone(),
+            ai_proxy: crate::update::proxy_url(&self.config),
         };
         // Open straight onto the whole image — no extra selection step.
         session.selection = Some(crate::annotate::ImgRect::from_min_size(
@@ -5459,6 +5557,8 @@ impl PinSightApp {
             translate_proxy: crate::update::proxy_url(&self.config),
             ocr_export_dir: self.config.save_dir.clone(),
             upload_enabled: self.config.upload.enabled,
+            ai: self.config.ai.clone(),
+            ai_proxy: crate::update::proxy_url(&self.config),
         };
         session.selection = Some(crate::annotate::ImgRect::from_min_size(
             0.0,
@@ -5470,6 +5570,7 @@ impl PinSightApp {
             LastEdit::Annotate => {}
             LastEdit::Ocr => session.request_ocr(),
             LastEdit::Translate => session.request_translate(),
+            LastEdit::Ai => session.request_ai(),
         }
         self.capture = Some(session);
     }
@@ -5786,6 +5887,8 @@ impl PinSightApp {
                 can_translate: crate::ocr::available() && self.config.translate.is_configured(),
                 can_upload: self.config.upload.enabled,
                 uploading: self.upload_rx.is_some(),
+                can_ai: self.config.ai.is_configured(),
+                ai_reason: self.ai_blocked_reason(),
             };
             if let Some(action) = ui::action_bar(ui, p, &state, t) {
                 match action {
@@ -5799,6 +5902,7 @@ impl PinSightApp {
                     ui::Action::Edit => self.edit_last_with(&ctx, LastEdit::Annotate),
                     ui::Action::Ocr => self.edit_last_with(&ctx, LastEdit::Ocr),
                     ui::Action::Translate => self.edit_last_with(&ctx, LastEdit::Translate),
+                    ui::Action::Ai => self.edit_last_with(&ctx, LastEdit::Ai),
                     ui::Action::Upload => self.upload_last(),
                     ui::Action::OpenFolder => {
                         if let Some(path) = self.last_saved.clone() {
@@ -6148,7 +6252,7 @@ impl PinSightApp {
         let t = self.tr.tr;
         self.page_header(ui, p, t.settings_title, t.settings_subtitle);
 
-        let tabs: [(SettingsTab, &str); 8] = [
+        let tabs: [(SettingsTab, &str); 9] = [
             (SettingsTab::General, t.tab_general),
             (SettingsTab::Appearance, t.tab_appearance),
             (SettingsTab::Capture, t.tab_capture),
@@ -6156,6 +6260,7 @@ impl PinSightApp {
             (SettingsTab::Output, t.tab_output),
             (SettingsTab::Controls, t.tab_controls),
             (SettingsTab::Updates, t.tab_updates),
+            (SettingsTab::Ai, t.tab_ai),
             (SettingsTab::About, t.tab_about),
         ];
         if let Some(tab) = ui::tabs(ui, p, self.settings_tab, &tabs) {
@@ -6184,6 +6289,7 @@ impl PinSightApp {
                 SettingsTab::Output => self.output_tab(ui, p),
                 SettingsTab::Controls => self.controls_tab(ui, p),
                 SettingsTab::Updates => self.updates_tab(ui, p),
+                SettingsTab::Ai => self.ai_tab(ui, p),
                 SettingsTab::About => self.about_tab(ui, p),
             });
         ui.add_space(12.0);
@@ -8604,6 +8710,401 @@ impl PinSightApp {
         });
     }
 
+    /// Whether any MCP transport is serving right now.
+    fn mcp_active(&self) -> bool {
+        self.mcp_handle.is_some() || self.mcp_http.is_some()
+    }
+
+    /// One line describing the MCP transports, for the About tab.
+    fn mcp_status_line(&self) -> String {
+        let t = self.tr.tr;
+        let mut parts: Vec<String> = Vec::new();
+        if self.mcp_handle.is_some() {
+            parts.push(t.mcp_desc_on.to_string());
+        }
+        if let Some(http) = &self.mcp_http {
+            parts.push(http.url());
+        }
+        if parts.is_empty() {
+            t.mcp_desc_off.to_string()
+        } else {
+            parts.join(" · ")
+        }
+    }
+
+    /// Why the AI action is dimmed, as a localised string (`""` when it can
+    /// run). Kept next to the settings so the home Action Bar and the overlay
+    /// pill cannot disagree about which gap they are reporting.
+    fn ai_blocked_reason(&self) -> &'static str {
+        let t = self.tr.tr;
+        match self.config.ai.blocked_reason() {
+            None => "",
+            Some("off") => t.dis_ai_off,
+            Some("key") => t.dis_ai_key,
+            Some(_) => t.dis_ai_config,
+        }
+    }
+
+    /// AI analysis (vision model) plus the MCP server switches.
+    ///
+    /// One tab for both because they are the same story from the user's side:
+    /// "let a model understand my screenshots" — either PinSight calls the
+    /// model (AI analysis) or the model calls PinSight (MCP).
+    fn ai_tab(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        let t = self.tr.tr;
+
+        ui::card(ui, p, |ui| {
+            ui::section_header(ui, p, Icon::Ai, t.sec_ai);
+            ui.add_space(8.0);
+
+            ui::field_row(ui, p, t.ai_enabled, |ui| {
+                if ui::toggle(ui, p, &mut self.config.ai.enabled).changed() {
+                    let _ = self.config.save();
+                }
+            });
+
+            // Provider presets fill in base URL + model; "Custom" leaves both
+            // fields as the user typed them.
+            ui::field_row(ui, p, t.ai_preset, |ui| {
+                let current = crate::ai::PRESETS
+                    .iter()
+                    .find(|(_, url, _)| !url.is_empty() && *url == self.config.ai.base_url)
+                    .map(|(name, _, _)| *name)
+                    .unwrap_or("Custom");
+                egui::ComboBox::from_id_salt("pinsight-ai-preset")
+                    .selected_text(current)
+                    .width(168.0)
+                    .show_ui(ui, |ui| {
+                        for (name, url, model) in crate::ai::PRESETS {
+                            // "Custom" has no preset values: picking it keeps
+                            // whatever the user already typed.
+                            if !url.is_empty()
+                                && ui.selectable_label(current == name, name).clicked()
+                            {
+                                self.config.ai.base_url = url.to_string();
+                                self.config.ai.model = model.to_string();
+                                let _ = self.config.save();
+                            }
+                        }
+                    });
+            });
+
+            ui::field_row(ui, p, t.ai_base_url, |ui| {
+                if ui
+                    .add(
+                        egui::TextEdit::singleline(&mut self.config.ai.base_url)
+                            .desired_width(220.0)
+                            .hint_text(t.ai_base_url_hint),
+                    )
+                    .changed()
+                {
+                    let _ = self.config.save();
+                }
+            });
+
+            ui::field_row(ui, p, t.ai_api_key, |ui| {
+                if ui
+                    .add(
+                        egui::TextEdit::singleline(&mut self.config.ai.api_key)
+                            .password(true)
+                            .desired_width(180.0)
+                            .hint_text(t.ai_api_key_hint),
+                    )
+                    .changed()
+                {
+                    let _ = self.config.save();
+                }
+            });
+
+            ui::field_row(ui, p, t.ai_model, |ui| {
+                if ui
+                    .add(egui::TextEdit::singleline(&mut self.config.ai.model).desired_width(200.0))
+                    .changed()
+                {
+                    let _ = self.config.save();
+                }
+            });
+
+            ui::field_row(ui, p, t.ai_prompt, |ui| {
+                if ui
+                    .add(
+                        egui::TextEdit::multiline(&mut self.config.ai.prompt)
+                            .desired_width(260.0)
+                            .desired_rows(2)
+                            .hint_text(t.ai_prompt_hint),
+                    )
+                    .changed()
+                {
+                    let _ = self.config.save();
+                }
+            });
+
+            ui::field_row(ui, p, t.ai_max_tokens, |ui| {
+                let mut value = self.config.ai.max_tokens as f32;
+                if ui::slider(ui, p, &mut value, 64.0..=4096.0, 0, "").changed() {
+                    self.config.ai.max_tokens = value.round() as u32;
+                    let _ = self.config.save();
+                }
+            });
+
+            ui::field_row(ui, p, t.ai_max_side, |ui| {
+                let mut value = self.config.ai.max_side as f32;
+                if ui::slider(ui, p, &mut value, 256.0..=4096.0, 0, " px").changed() {
+                    self.config.ai.max_side = value.round() as u32;
+                    let _ = self.config.save();
+                }
+            });
+
+            ui::field_row(ui, p, t.ai_timeout, |ui| {
+                let mut value = self.config.ai.timeout_secs as f32;
+                if ui::slider(ui, p, &mut value, 5.0..=300.0, 0, " s").changed() {
+                    self.config.ai.timeout_secs = value.round() as u32;
+                    let _ = self.config.save();
+                }
+            });
+
+            ui::field_row(ui, p, t.ai_include_ocr, |ui| {
+                if ui::toggle(ui, p, &mut self.config.ai.include_ocr).changed() {
+                    let _ = self.config.save();
+                }
+            });
+
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                // Testing runs the real request against the real endpoint, with
+                // a tiny generated image, so a wrong key or URL is caught here
+                // instead of on the first capture.
+                let testing = self.ai_test_rx.is_some();
+                let can_test = self.config.ai.is_configured() && !testing;
+                if ui
+                    .add_enabled(
+                        can_test,
+                        egui::Button::new(if testing { t.ai_testing } else { t.ai_test }),
+                    )
+                    .on_disabled_hover_text(self.ai_blocked_reason())
+                    .clicked()
+                {
+                    self.start_ai_test();
+                }
+                if let Some((ok, message)) = self.ai_test_result.as_ref() {
+                    ui.label(
+                        egui::RichText::new(message.as_str())
+                            .size(ui::scaled(ui, 11.5))
+                            .color(if *ok { p.success } else { p.danger }),
+                    );
+                }
+            });
+
+            ui.add_space(8.0);
+            ui.label(
+                egui::RichText::new(t.ai_hint)
+                    .size(ui::scaled(ui, 11.5))
+                    .color(p.text_weak),
+            );
+        });
+
+        ui.add_space(12.0);
+
+        // ---- MCP server ----------------------------------------------------
+        ui::card(ui, p, |ui| {
+            ui::section_header(ui, p, Icon::Globe, t.sec_mcp);
+            ui.add_space(8.0);
+
+            ui::field_row(ui, p, t.mcp_stdio_enabled, |ui| {
+                if ui::toggle(ui, p, &mut self.config.mcp_enabled).changed() {
+                    let _ = self.config.save();
+                    if self.config.mcp_enabled && self.mcp_handle.is_none() {
+                        // Starting now is nicer than "restart to apply", and the
+                        // stdio thread is independent of the UI loop.
+                        self.mcp_handle = Some(mcp::start(
+                            self.ui_tx.clone(),
+                            self.config.save_dir.clone(),
+                            self.mcp_requests.clone(),
+                            Some(self.mcp_wake.clone()),
+                        ));
+                    } else if !self.config.mcp_enabled {
+                        // The stdio thread is blocked reading stdin and cannot be
+                        // stopped without closing it (which would break the
+                        // client that launched us). Say so instead of leaving a
+                        // listener the switch claims is off.
+                        self.mcp_stdio_needs_restart = self.mcp_handle.is_some();
+                    } else {
+                        // Turned back on (or never started): the note no longer
+                        // applies.
+                        self.mcp_stdio_needs_restart = false;
+                    }
+                }
+            });
+            if self.mcp_stdio_needs_restart && !self.config.mcp_enabled {
+                ui.label(
+                    egui::RichText::new(t.mcp_stdio_restart)
+                        .size(ui::scaled(ui, 11.0))
+                        .color(p.warn),
+                );
+            }
+
+            ui::field_row(ui, p, t.mcp_http_enabled, |ui| {
+                let mut on = self.config.mcp_http_enabled;
+                if ui::toggle(ui, p, &mut on).changed() {
+                    self.config.mcp_http_enabled = on;
+                    let _ = self.config.save();
+                    if on {
+                        self.start_mcp_http();
+                    } else {
+                        if let Some(http) = self.mcp_http.take() {
+                            http.stop();
+                        }
+                        self.mcp_http_error = None;
+                    }
+                }
+            });
+
+            ui::field_row(ui, p, t.mcp_http_port, |ui| {
+                let mut value = self.config.mcp_http_port as f32;
+                if ui::slider(ui, p, &mut value, 1024.0..=65535.0, 0, "").changed() {
+                    self.config.mcp_http_port = value.round() as u16;
+                    let _ = self.config.save();
+                    // A running listener is bound to the old port; rebinding
+                    // keeps the status line below honest instead of showing a
+                    // URL nothing is listening on.
+                    if self.mcp_http.is_some() {
+                        if let Some(http) = self.mcp_http.take() {
+                            http.stop();
+                        }
+                        self.start_mcp_http();
+                    }
+                }
+            });
+
+            ui.add_space(8.0);
+            let status = if let Some(http) = &self.mcp_http {
+                t.mcp_http_on.replace("{url}", &http.url())
+            } else if let Some(err) = &self.mcp_http_error {
+                t.mcp_http_failed
+                    .replace("{url}", &format!("127.0.0.1:{}", self.config.mcp_http_port))
+                    + &format!(" ({err})")
+            } else {
+                t.mcp_http_off.to_string()
+            };
+            ui.label(
+                egui::RichText::new(status)
+                    .size(ui::scaled(ui, 11.5))
+                    .color(if self.mcp_http.is_some() {
+                        p.success
+                    } else {
+                        p.text_weak
+                    }),
+            );
+
+            ui.add_space(6.0);
+            ui::field_row(ui, p, t.mcp_tools_count, |ui| {
+                ui.label(
+                    egui::RichText::new(mcp::tool_count().to_string())
+                        .size(ui::scaled(ui, 11.5))
+                        .color(p.text_weak),
+                );
+            });
+
+            ui.add_space(8.0);
+            ui::field_row(ui, p, t.mcp_copy_cmd, |ui| {
+                if ui::link_button(ui, p, Icon::Copy, t.mcp_copy_cmd).clicked() {
+                    let cmd = self.mcp_client_command();
+                    if crate::clipboard::copy_text(&cmd).is_ok() {
+                        self.toast(self.tr.tr.copied, false);
+                    }
+                }
+            });
+
+            ui.add_space(8.0);
+            ui.label(
+                egui::RichText::new(t.mcp_stdio_hint)
+                    .size(ui::scaled(ui, 11.5))
+                    .color(p.text_weak),
+            );
+            ui.add_space(2.0);
+            ui.label(
+                egui::RichText::new(t.mcp_hint)
+                    .size(ui::scaled(ui, 11.5))
+                    .color(p.text_weak),
+            );
+        });
+    }
+
+    /// A ready-to-paste `mcpServers` entry for the endpoint that is actually
+    /// running (HTTP when the toggle is on, stdio otherwise).
+    fn mcp_client_command(&self) -> String {
+        if let Some(http) = &self.mcp_http {
+            serde_json::json!({
+                "mcpServers": {
+                    "pinsight": {"type": "http", "url": http.url()}
+                }
+            })
+            .to_string()
+        } else {
+            let exe = std::env::current_exe()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|_| "pinsight".to_string());
+            serde_json::json!({
+                "mcpServers": {
+                    "pinsight": {"command": exe, "args": ["--mcp"]}
+                }
+            })
+            .to_string()
+        }
+    }
+
+    fn start_mcp_http(&mut self) {
+        if self.mcp_http.is_some() {
+            return;
+        }
+        match mcp::start_http(
+            self.ui_tx.clone(),
+            self.config.save_dir.clone(),
+            self.config.mcp_http_port,
+            self.mcp_requests.clone(),
+            false,
+            Some(self.mcp_wake.clone()),
+        ) {
+            Ok(http) => {
+                self.mcp_http = Some(http);
+                self.mcp_http_error = None;
+            }
+            Err(err) => {
+                self.mcp_http_error = Some(err.to_string());
+            }
+        }
+    }
+
+    /// Send one throwaway image through the configured endpoint so the user can
+    /// tell a working key from a broken one without taking a screenshot first.
+    fn start_ai_test(&mut self) {
+        if self.ai_test_rx.is_some() {
+            return;
+        }
+        let prefs = self.config.ai.clone();
+        self.ai_test_result = None;
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            // A 64×64 flat image is enough: the answer text is irrelevant, only
+            // whether the endpoint accepted the request.
+            let img = RgbaImage::from_pixel(64, 64, image::Rgba([90, 120, 200, 255]));
+            let req = crate::ai::AiRequest {
+                base_url: &prefs.base_url,
+                api_key: &prefs.api_key,
+                model: &prefs.model,
+                prompt: "Reply with OK.",
+                max_tokens: 16,
+                timeout_secs: prefs.timeout_secs.min(30),
+                max_side: 512,
+                ocr_text: None,
+                proxy: None,
+            };
+            let res = crate::ai::analyze(&img, &req);
+            let _ = tx.send(res);
+        });
+        self.ai_test_rx = Some(rx);
+    }
+
     /// Update checks. There is no update server of our own, so "check now"
     /// opens the releases page instead of pretending to poll an endpoint.
     fn updates_tab(&mut self, ui: &mut egui::Ui, p: &Palette) {
@@ -9326,14 +9827,15 @@ impl PinSightApp {
                         .join("   ")
                 })
                 .unwrap_or_else(|e| format!("— ({e})"));
-            let rows: [(&str, String); 7] = [
+            let rows: [(&str, String); 8] = [
                 (t.version, env!("CARGO_PKG_VERSION").to_string()),
+                (t.mcp_status, self.mcp_status_line()),
                 (
-                    t.mcp_status,
-                    if self.mcp_handle.is_some() {
-                        t.mcp_desc_on.to_string()
+                    t.sec_ai,
+                    if self.config.ai.is_configured() {
+                        format!("{} ({})", self.config.ai.model, self.config.ai.base_url)
                     } else {
-                        t.mcp_desc_off.to_string()
+                        self.ai_blocked_reason().to_string()
                     },
                 ),
                 (t.displays, displays),

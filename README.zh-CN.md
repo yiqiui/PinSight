@@ -28,7 +28,7 @@ Native Rust screenshot · annotation · pin · long-capture · recording tool wi
 [![macOS](https://img.shields.io/badge/macOS-Intel%20%C2%B7%20Apple%20Silicon-0078D6)](https://github.com/yiqiui/PinSight/releases)
 [![Linux](https://img.shields.io/badge/Linux-x64%20%C2%B7%20ARM64-2EA043)](https://github.com/yiqiui/PinSight/releases)
 
-[快速开始](#快速开始) · [界面](#界面) · [MCP](#mcp-集成) · [架构](#架构) · [Roadmap](#roadmap)
+[快速开始](#快速开始) · [界面](#界面) · [MCP](#mcp-集成) · [AI 解读](#ai-解读) · [架构](#架构) · [Roadmap](#roadmap)
 
 [English](README.md) · 简体中文
 
@@ -48,7 +48,7 @@ Native Rust screenshot · annotation · pin · long-capture · recording tool wi
 
 > **状态：v0.1.3 / 可用。** 截图、标注（形状 / 文字 / 序号 / 撤销重做 / 马赛克 / 高亮 / 测量标尺 / 自由套索）、控件级智能截图、贴图、
 > 长截图（纵向 + 横向）、GIF/MP4 录屏、离线 OCR、GIF 编辑（裁剪片段 / 裁切画面 / 加文字 / 转 MP4）、图片上传、
-> 语音便签（可录制，双击贴图即可播放）、MCP（10 个工具）、三平台系统托盘、自定义背景图与界面内热键录制均已跑通；长截图对固定页眉、
+> 语音便签（可录制，双击贴图即可播放）、MCP（11 个工具）、三平台系统托盘、自定义背景图与界面内热键录制均已跑通；长截图对固定页眉、
 > 粘性元素与动画仍有一定敏感性。
 > 界面支持深/浅色主题、6 种强调色、7 种语言与字体切换，设置页分多个标签并记住上次打开的位置。
 > 贴图会吸附屏幕边缘，并在重启后自动恢复。
@@ -97,7 +97,8 @@ PinSight 仍在快速迭代：滚动长截图的边界情况（固定页眉、�
 | 自定义背景 | ✅ | 主窗口背景图：文件选择、高斯模糊、压暗 veil、cover/contain/stretch 三种适配 |
 | 开机自启 | ✅ | Windows 注册表 / Linux `.desktop` / macOS LaunchAgent，设置页一键开关 |
 | 便携模式 | ✅ | `--portable` 或 `pinsight.portable` 标记文件：配置与截图全部落在安装目录内 |
-| MCP | ✅ | `--mcp` 启动 stdio 服务，暴露 10 个工具（含图片 OCR `ocr_image`） |
+| MCP | ✅ | `--mcp` 启动 stdio 服务，设置页可一键随界面启动；另可在 `127.0.0.1` 提供 HTTP 端点；暴露 11 个工具（含 `ocr_image` 与 `ai_analyze`） |
+| AI 解读 | ✅ | 截图后一键问视觉模型「这是什么 / 下一步做什么」：覆盖层工具栏 + 首页 Action Bar + `pinsight ai` + MCP `ai_analyze`；任何 OpenAI 兼容端点（OpenAI、OpenRouter、通义千问 VL、GLM-4V、本地 Ollama / LM Studio）；设置页有预设、连接测试与超时/尺寸/长度旋钮 |
 | 主题 | ✅ | 跟随系统 / 浅色 / 深色，6 种强调色，即时生效 |
 | 多语言 | ✅ | 简体中文、繁體中文、English、日本語、한국어、Français、Deutsch |
 | 字体 | ✅ | 自动匹配系统语言字体，或指定无衬线 / 衬线 / 等宽 / 自定义字体文件；界面字号 8–16 pt 分段可选（默认 9 pt） |
@@ -335,11 +336,27 @@ PINSIGHT_UPX_ONLY=1 python tools/_repackage_portable.py    # 只出 UPX 版
 
 ### 启动
 
-MCP 服务与 GUI 在同一个进程中运行，使用 **stdio** 传输：
+MCP 服务与 GUI 在同一个进程中运行，两种传输方式都支持：
+
+**stdio**（默认，客户端拉起进程）：
 
 ```powershell
 .\target\release\pinsight.exe --mcp
 ```
+
+或者打开 **设置 → AI → 随界面启动 MCP（--mcp）**，这样 PinSight 正常启动时也会监听 stdio，
+AI 客户端里的 `command` 就不用再写 `args`。
+
+**本机 HTTP**（客户端不方便拉起子进程时用）：
+
+```powershell
+# 仅监听 127.0.0.1，不对外暴露
+.\target\release\pinsight.exe mcp-http --port 8712
+```
+
+或在 **设置 → AI → 在本机 127.0.0.1 提供 HTTP 接口** 打开开关（默认端口 8712，可改），
+开关即时生效，不需要重启。端点：`POST http://127.0.0.1:8712/mcp`（JSON-RPC 2.0，支持批量），
+`GET /health` 返回服务状态。设置页还会给出可直接粘贴的客户端配置（「复制客户端命令」）。
 
 日志写 stderr，stdout 只输出 JSON-RPC，符合 MCP stdio 约定。
 
@@ -385,7 +402,13 @@ MCP 服务与 GUI 在同一个进程中运行，使用 **stdio** 传输：
 | `start_recording` | `monitor_id?`, `x?`, `y?`, `width?`, `height?`, `fps?` | 开始录屏 |
 | `stop_recording` | — | 停止并返回文件路径 |
 | `long_screenshot` | `monitor_id?`, `x?`, `y?`, `width?`, `height?`, `max_height?` | 滚动截长图并保存 |
+| `ocr_image` | `path` 或 `base64` | 离线 OCR，返回整段文字与每个词的包围盒 |
+| `ai_analyze` | `path` 或 `base64`, `prompt?`, `ocr_text?` | 用设置里配好的视觉模型解读图片（`prompt` 留空则用默认指令） |
 | `get_status` | — | 版本、贴图数、录制状态、输出目录 |
+
+`ai_analyze` 的端点 / 密钥 / 模型都来自 PinSight 自己的 AI 设置，客户端不需要持有 API key。
+`pinsight mcp-http` 无窗口运行时，需要 GUI 的工具（截图、贴图、录屏、`get_status`）会立刻返回明确的错误，
+而 `ocr_image` / `ai_analyze` / `long_screenshot` 照常可用。
 
 示例（JSON-RPC）：
 
@@ -400,6 +423,51 @@ MCP 的坐标使用**物理像素**。多显示器、混合缩放时，建议先
 
 ---
 
+## AI 解读
+
+截图之后直接问模型这是什么东西，比人眼扫一遍更快。PinSight 的 AI 能力走**任何 OpenAI 兼容的
+`/chat/completions` 视觉端点**，不绑定厂商，也不引入 SDK：
+
+- **设置 → AI**：开关、服务商预设（OpenAI / OpenRouter / 通义千问 VL / GLM-4V / Ollama / 自定义）、
+  API 地址、密钥、模型、指令、回答长度、图片最长边、超时、是否附带 OCR 文字，以及「测试连接」。
+- **覆盖层工具栏**：`AI 解读` pill，和 OCR / 翻译并排；没配置时是禁用态并说明原因，不会点了没反应。
+- **首页 Action Bar**：最近截图的 `AI 解读`，一点即打开编辑器并立刻开始分析。
+- **命令行**：`pinsight ai <图片> --prompt "..."`，无窗口可用，方便脚本化。
+- **MCP**：`ai_analyze` 工具，客户端传图片（+ 可选 `prompt` / `ocr_text`），端点与密钥用 PinSight 自己的配置。
+
+配置示例：
+
+```json
+{
+  "ai": {
+    "enabled": true,
+    "base_url": "https://api.openai.com/v1",
+    "api_key": "sk-...",
+    "model": "gpt-4o-mini",
+    "prompt": "",
+    "max_tokens": 512,
+    "max_side": 1280,
+    "timeout_secs": 60,
+    "include_ocr": true
+  }
+}
+```
+
+要点：
+
+- **本机端点不需要密钥**：`base_url` 指向 `127.0.0.1` / `localhost` 时（Ollama、LM Studio），
+  `api_key` 留空即可。
+- **图片先缩放再上传**：`max_side` 是上传前的最长边（默认 1280），4K 截图会等比缩到该尺寸；
+  纯色/线框内容 PNG 单独处理，超大时回退 JPEG，避免被端点拒绝。
+- **离线 OCR 文字可作补充上下文**：`include_ocr` 打开时，会先把选区 OCR 出来一起发过去，
+  这样模型拿得到精确字符而不必"看像素猜字"。
+- **默认关闭**：不配置就不会有任何对外请求；`prompt` 留空时用内置指令
+  "描述画面并给出最多 3 条可执行的下一步"。
+- 错误分档可读：未配置 / 地址无效 / 缺密钥 / 网络不可达 / 端点返回异常 / 图片准备失败，
+  UI 上逐条给出本地化说明，MCP 与 CLI 则返回 `TAG: 详情`。
+
+---
+
 ## 配置
 
 配置文件路径：
@@ -408,7 +476,7 @@ MCP 的坐标使用**物理像素**。多显示器、混合缩放时，建议先
 %APPDATA%\PinSight\config.json
 ```
 
-完整默认配置见 [`config.example.json`](config.example.json)——共 118 个字段，覆盖热键、截图、贴图、录屏、上传、自动化、翻译、外观与界面偏好；
+完整默认配置见 [`config.example.json`](config.example.json)——共 121 个字段，覆盖热键、截图、贴图、录屏、上传、自动化、翻译、外观与界面偏好；
 可以整份拷走当作起点再裁剪。摘录片段：
 
 ```json
@@ -457,7 +525,9 @@ MCP 的坐标使用**物理像素**。多显示器、混合缩放时，建议先
 - `translate`：OCR 翻译服务商（`google` / `deepl` / 自定义端点），用于 OCR 面板的翻译按钮。
 - `app_keys`：覆盖层内每个快捷键，以文本形式存储（`"V"`、`"Ctrl+Z"`），可直接输入修改。
 - `pin_restore_limit`：重启后恢复的贴图数量上限（贴图通过恢复清单持久化）。
-- `mcp_enabled`：保留字段；是否启动 MCP 由 `--mcp` 决定。
+- `mcp_enabled`：是否随界面一起启动 MCP stdio 服务（等价于总是带 `--mcp`）；`--mcp` 仍然有效。
+- `mcp_http_enabled` / `mcp_http_port`：在本机 `127.0.0.1` 提供 HTTP MCP 端点，默认端口 8712；仅回环地址，不对外暴露。
+- `ai`：视觉模型设置，见下方「AI 解读」。
 - `theme`：`system` / `light` / `dark`。
 - `accent`：`blue` / `violet` / `emerald` / `amber` / `rose` / `cyan`。
 - `lang`：`zh-hans` / `zh-hant` / `en` / `ja` / `ko` / `fr` / `de`。
@@ -467,7 +537,7 @@ MCP 的坐标使用**物理像素**。多显示器、混合缩放时，建议先
   `bg_dim` 为压暗强度（0–0.85），`bg_fit` 为 `cover` / `contain` / `stretch`。
 - `close_to_tray`：关闭主窗口时藏到托盘而非退出（Windows 默认开启；现三平台均支持托盘，其它平台可在设置页开启）。
 - `run_at_startup`：开机自启（Windows 注册表 / Linux autostart / macOS LaunchAgent）。
-- `settings_tab`：设置页记住的标签，`general` / `appearance` / `capture` / `pins` / `output` / `controls`（别名 `hotkeys`）/ `updates` / `about`。
+- `settings_tab`：设置页记住的标签，`general` / `appearance` / `capture` / `pins` / `output` / `controls`（别名 `hotkeys`）/ `updates` / `ai` / `about`。
 
 外观相关的字段在设置页改动后立即写回，不需要重启。
 
@@ -578,7 +648,8 @@ PinSight/
 │   ├── upload_presets.rs             # 上传服务商预置
 │   ├── update.rs                     # 更新检查 / 下载
 │   ├── hdr.rs                        # HDR 高级色彩检测与修正
-│   ├── mcp.rs                        # 手写 MCP stdio server + 10 个工具定义
+│   ├── ai.rs                         # OpenAI 兼容视觉模型客户端（AI 解读）
+│   ├── mcp.rs                        # 手写 MCP stdio + HTTP server + 11 个工具定义
 │   ├── config.rs                     # JSON 配置读写、便携模式路径解析
 │   └── util.rs                       # 时间戳、PNG、剪贴板、路径工具
 └── .gitignore
@@ -705,6 +776,8 @@ python scripts\measure.py 6
 - [x] 滚动条感知的长截图；固定表头裁剪（另支持横向）
 - [x] 控件级智能截图（`Ctrl+Shift+J`，自动吸附光标下的 UI 控件）
 - [x] MCP 工具 `ocr_image`（复用本地 OCR 引擎）
+- [x] AI 解读（OpenAI 兼容视觉端点；设置页 + 覆盖层 + 首页 + CLI + MCP `ai_analyze`）
+- [x] MCP 本机 HTTP 端点（`127.0.0.1`）+ 随界面自动启动 stdio
 - [x] 语音便签点击播放（双击语音贴图，或右键菜单）
 - [x] 贴图旋转、阴影、吸附对齐（网格 + 屏幕边缘）
 - [x] 贴图跨重启恢复；画廊二次编辑 / 批量上传 / 批量重命名

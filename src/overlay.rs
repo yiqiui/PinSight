@@ -138,6 +138,10 @@ pub struct OverlayPrefs {
     /// Whether the upload action is configured. The pill still shows (so the
     /// bar does not reshuffle) but is dimmed with a reason on hover.
     pub upload_enabled: bool,
+    /// Vision-model settings behind the toolbar's AI pill.
+    pub ai: crate::config::AiPrefs,
+    /// Resolved proxy URL for AI requests (`None` = direct).
+    pub ai_proxy: Option<String>,
 }
 
 impl Default for OverlayPrefs {
@@ -161,6 +165,8 @@ impl Default for OverlayPrefs {
             upload_enabled: true,
             translate_proxy: None,
             ocr_export_dir: std::path::PathBuf::new(),
+            ai: crate::config::AiPrefs::default(),
+            ai_proxy: None,
         }
     }
 }
@@ -232,6 +238,11 @@ pub struct CaptureSession {
     /// gesture runs and kept afterwards so the outline shows and the final
     /// crop is masked to the polygon.
     lasso: Option<Vec<egui::Pos2>>,
+    /// Live AI analysis job plus its settled answer (or error).
+    ai_rx: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
+    ai_answer: Option<Result<String, String>>,
+    /// Whether the AI answer panel is open.
+    ai_open: bool,
     /// Creation instant, for the wing-unfold entrance of the dim mask.
     born_at: std::time::Instant,
     tr: &'static Strings,
@@ -286,6 +297,9 @@ impl CaptureSession {
             ocr_tr_rx: None,
             ocr_translation: None,
             lasso: None,
+            ai_rx: None,
+            ai_answer: None,
+            ai_open: false,
             born_at: std::time::Instant::now(),
             tr,
             palette,
@@ -384,6 +398,19 @@ impl CaptureSession {
         self.poll_ocr();
         self.poll_qr();
         self.poll_translate();
+        self.poll_ai();
+        // The overlay window is event-driven: nothing repaints it while a
+        // worker thread is thinking, so a pending job has to ask egui to wake
+        // up or the answered panel would stay on "Thinking…" until the user
+        // happens to move the mouse. Same reason the OCR / translation jobs
+        // repaint below.
+        if self.ai_rx.is_some()
+            || self.ocr_rx.is_some()
+            || self.ocr_tr_rx.is_some()
+            || self.qr_rx.is_some()
+        {
+            ctx.request_repaint_after(std::time::Duration::from_millis(80));
+        }
 
         // Top-level paste: Ctrl/Cmd+V (or the OS paste event) drops the
         // clipboard text onto the screenshot as a new text annotation, so OCR
@@ -625,6 +652,8 @@ impl CaptureSession {
 
         // Floating OCR results panel (if open).
         self.show_ocr_panel(ui, screen, scale);
+        // Floating AI answer panel (if open).
+        self.show_ai_panel(ui, screen, scale);
         // Floating QR results panel (if open).
         self.show_qr_panel(ui, screen, scale);
         // Floating whole-image adjustments panel (if open).
@@ -1806,6 +1835,30 @@ impl CaptureSession {
                                         {
                                             self.start_qr();
                                         }
+                                        // AI sits next to the other
+                                        // "understand this image" actions and
+                                        // stays visible-but-dimmed when it is not
+                                        // configured, so the bar never reshuffles
+                                        // and the reason is one hover away.
+                                        let ai_reason = match self.prefs.ai.blocked_reason() {
+                                            None => "",
+                                            Some("off") => t.dis_ai_off,
+                                            Some("key") => t.dis_ai_key,
+                                            Some(_) => t.dis_ai_config,
+                                        };
+                                        if pill_button_enabled(
+                                            ui,
+                                            &p,
+                                            t.ov_ai,
+                                            Some(Icon::Ai),
+                                            false,
+                                            self.prefs.ai.is_configured(),
+                                            ai_reason,
+                                        )
+                                        .clicked()
+                                        {
+                                            self.start_ai();
+                                        }
                                     }
                                 },
                             );
@@ -1908,6 +1961,11 @@ impl CaptureSession {
     /// chains the translation as soon as the recognition settles.
     pub fn request_translate(&mut self) {
         self.start_translate_flow();
+    }
+
+    /// Same, for "open this capture and ask the vision model about it".
+    pub fn request_ai(&mut self) {
+        self.start_ai();
     }
 
     /// Kick off text recognition on the current selection (or the whole image
@@ -2083,6 +2141,178 @@ impl CaptureSession {
                 self.ocr_tr_rx = None;
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => {}
+        }
+    }
+
+    /// Kick off a vision-model analysis of the selection (or the whole image).
+    /// The request runs on a worker thread; [`CaptureSession::poll_ai`]
+    /// collects the answer so the overlay never freezes while it thinks.
+    fn start_ai(&mut self) {
+        // One job at a time.
+        if self.ai_rx.is_some() {
+            return;
+        }
+        if !self.prefs.ai.is_configured() {
+            self.ai_answer = Some(Err("config: ai is not configured".into()));
+            self.ai_open = true;
+            return;
+        }
+        let Some((crop, _rect)) = self.scan_crop() else {
+            return;
+        };
+        self.ai_answer = None;
+        self.ai_open = true;
+        // Same anchor as the OCR / QR panels: show one at a time.
+        self.ocr_open = false;
+        self.qr_open = false;
+        let prefs = self.prefs.ai.clone();
+        let proxy = self.prefs.ai_proxy.clone();
+        // Offline OCR text is cheap extra context when the engine is available
+        // and the user asked for it. It runs on the worker thread too: a
+        // full-screen recognition takes long enough to be visible as a stall.
+        let want_ocr = prefs.include_ocr && self.ocr_available;
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let ocr_text = if want_ocr {
+                crate::ocr::recognize(crop.clone())
+                    .map(|words| crate::ocr::words_to_text(&words))
+                    .ok()
+                    .filter(|t| !t.trim().is_empty())
+            } else {
+                None
+            };
+            let req = crate::ai::AiRequest {
+                base_url: &prefs.base_url,
+                api_key: &prefs.api_key,
+                model: &prefs.model,
+                prompt: prefs.effective_prompt(),
+                max_tokens: prefs.max_tokens,
+                timeout_secs: prefs.timeout_secs,
+                max_side: prefs.max_side,
+                ocr_text: ocr_text.as_deref(),
+                proxy: proxy.as_deref(),
+            };
+            let res = crate::ai::analyze(&crop, &req);
+            let _ = tx.send(res);
+        });
+        self.ai_rx = Some(rx);
+    }
+
+    fn poll_ai(&mut self) {
+        let Some(rx) = self.ai_rx.as_ref() else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(result) => {
+                self.ai_answer = Some(result);
+                self.ai_rx = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.ai_answer = Some(Err("network: ai thread crashed".into()));
+                self.ai_rx = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+        }
+    }
+
+    /// Floating panel that shows the model's answer (or a spinner / error) with
+    /// copy and retry. Mirrors the OCR panel's styling.
+    fn show_ai_panel(&mut self, ui: &mut egui::Ui, screen: egui::Rect, scale: f32) {
+        if !self.ai_open {
+            return;
+        }
+        let p = self.palette;
+        let t = self.tr;
+        let width = 340.0_f32;
+        // Anchor above the selection, like the OCR panel, and clamp on screen.
+        let anchor = match self.selection {
+            Some(r) => {
+                let rs = image_to_screen(r, screen, scale);
+                egui::pos2(rs.left(), (rs.top() - 12.0).max(screen.top() + 8.0))
+            }
+            None => screen.center(),
+        };
+        let pos = egui::pos2(
+            anchor.x.clamp(
+                screen.left() + 8.0,
+                (screen.right() - width - 8.0).max(screen.left() + 8.0),
+            ),
+            anchor.y.clamp(
+                screen.top() + 8.0,
+                (screen.bottom() - 220.0).max(screen.top() + 8.0),
+            ),
+        );
+
+        let running = self.ai_rx.is_some();
+        let answer = self.ai_answer.clone();
+        let mut retry = false;
+        egui::Area::new(egui::Id::new(("pinsight-ai", self.monitor.id)))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos)
+            .show(ui.ctx(), |ui| {
+                egui::Frame::NONE
+                    .fill(p.card)
+                    .stroke(egui::Stroke::new(1.0, p.stroke))
+                    .corner_radius(12)
+                    .inner_margin(egui::Margin::symmetric(12, 10))
+                    .shadow(egui::epaint::Shadow {
+                        offset: [0, 6],
+                        blur: 18,
+                        spread: 0,
+                        color: egui::Color32::from_black_alpha(90),
+                    })
+                    .show(ui, |ui| {
+                        ui.set_min_width(width);
+                        ui.set_max_width(width);
+                        ui.horizontal(|ui| {
+                            ui.heading(t.ov_ai_title);
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui.button(t.ov_ai_close).clicked() {
+                                        self.ai_open = false;
+                                    }
+                                },
+                            );
+                        });
+                        ui.separator();
+                        match (&answer, running) {
+                            (_, true) => {
+                                ui.label(t.ov_ai_running);
+                            }
+                            (Some(Ok(text)), false) => {
+                                egui::ScrollArea::vertical()
+                                    .id_salt("pinsight-ai-answer")
+                                    .max_height(240.0)
+                                    .show(ui, |ui| {
+                                        ui.label(text.as_str());
+                                    });
+                                ui.separator();
+                                ui.horizontal(|ui| {
+                                    if ui.button(t.ov_ai_copy).clicked() {
+                                        let _ = crate::clipboard::copy_text(text);
+                                    }
+                                    if ui.button(t.ov_ai_retry).clicked() {
+                                        retry = true;
+                                    }
+                                });
+                            }
+                            (Some(Err(e)), false) => {
+                                ui.colored_label(p.danger, crate::ai::ai_error_text(e, t));
+                                ui.separator();
+                                if ui.button(t.ov_ai_retry).clicked() {
+                                    retry = true;
+                                }
+                            }
+                            (None, false) => {
+                                ui.label(t.ov_ai_running);
+                            }
+                        }
+                    });
+            });
+        if retry {
+            self.ai_answer = None;
+            self.start_ai();
         }
     }
 
@@ -3072,6 +3302,91 @@ mod tests {
             "translate intent survived the OCR crash"
         );
         assert!(session.ocr_words.is_some());
+    }
+
+    /// A capture session wired with the given AI settings, ready for the AI
+    /// path (no GPU / window needed).
+    fn session_with_ai(ai: crate::config::AiPrefs) -> CaptureSession {
+        let monitor = crate::capture::MonitorInfo {
+            id: u32::MAX,
+            name: "test".into(),
+            rect: crate::util::PhysRect {
+                x: 0,
+                y: 0,
+                w: 16,
+                h: 16,
+            },
+            scale: 1.0,
+            primary: false,
+        };
+        let img = RgbaImage::from_pixel(16, 16, image::Rgba([200, 200, 200, 255]));
+        let palette = Palette::for_theme(egui::Theme::Dark, crate::theme::Accent::Emerald, [0; 3]);
+        let tr = crate::i18n::Strings::get(crate::i18n::Lang::En);
+        let mut session = CaptureSession::new(monitor, img, Intent::Copy, tr, palette);
+        session.prefs.ai = ai;
+        session
+    }
+
+    #[test]
+    fn ai_action_without_configuration_explains_itself_instead_of_calling_out() {
+        // Default AiPrefs is disabled: clicking AI must open the panel with a
+        // reason and must not spawn a request (which would need the network).
+        let mut session = session_with_ai(crate::config::AiPrefs::default());
+        session.start_ai();
+        assert!(session.ai_open, "the panel must open to show the reason");
+        assert!(session.ai_rx.is_none(), "no request may be started");
+        match &session.ai_answer {
+            Some(Err(err)) => assert!(err.starts_with(crate::ai::ERR_CONFIG), "{err}"),
+            other => panic!("expected a config error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn ai_job_result_lands_in_the_panel_and_a_crash_is_surfaced() {
+        // Feed a settled answer through the same channel the worker uses.
+        let mut session = session_with_ai(crate::config::AiPrefs::default());
+        let (tx, rx) = std::sync::mpsc::channel();
+        session.ai_rx = Some(rx);
+        session.ai_open = true;
+        assert!(session.ai_answer.is_none());
+        tx.send(Ok("a grey square".into())).unwrap();
+        session.poll_ai();
+        assert!(session.ai_rx.is_none(), "the job must be consumed");
+        match &session.ai_answer {
+            Some(Ok(text)) => assert_eq!(text, "a grey square"),
+            other => panic!("expected an answer, got {other:?}"),
+        }
+        // A crashed worker surfaces as an error rather than a spinner forever.
+        let (tx, rx) = std::sync::mpsc::channel();
+        session.ai_rx = Some(rx);
+        drop(tx);
+        session.poll_ai();
+        assert!(session.ai_answer.as_ref().unwrap().is_err());
+        assert!(session.ai_rx.is_none());
+    }
+
+    #[test]
+    fn ai_panel_is_exclusive_with_ocr_and_a_pending_job_ignores_second_clicks() {
+        // Opening AI must close the OCR panel (both anchor to the selection and
+        // would otherwise sit on top of each other).
+        let ai = crate::config::AiPrefs {
+            enabled: true,
+            base_url: "http://127.0.0.1:1/v1".into(),
+            api_key: String::new(),
+            model: "test".into(),
+            include_ocr: false,
+            ..crate::config::AiPrefs::default()
+        };
+        assert!(ai.is_configured(), "loopback needs no key");
+        let mut session = session_with_ai(ai);
+        session.ocr_open = true;
+        session.start_ai();
+        assert!(!session.ocr_open, "AI must close the OCR panel");
+        assert!(session.ai_open);
+        assert!(session.ai_rx.is_some(), "a real job must be in flight");
+        // A second click while thinking must not start a parallel request.
+        session.start_ai();
+        assert!(session.ai_rx.is_some());
     }
 
     #[test]

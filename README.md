@@ -44,7 +44,7 @@
   <img src="docs/images/main.png" width="720" alt="PinSight main window" />
 </div>
 
-> **Status: v0.1.3 / usable.** Capture, annotation (shapes / text / numbered steps / undo-redo / mosaic / highlight / measure ruler / freeform lasso), control-level capture, pin-to-screen, long capture (vertical + horizontal), GIF/MP4 recording, offline OCR, GIF editing (trim / crop / add text / convert to MP4), image upload, voice notes (record + double-click to play), MCP (10 tools), tray menu on all three platforms, custom background and in-app hotkey recording all work. Long capture is still sensitive to sticky headers and animations.
+> **Status: v0.1.3 / usable.** Capture, annotation (shapes / text / numbered steps / undo-redo / mosaic / highlight / measure ruler / freeform lasso), control-level capture, pin-to-screen, long capture (vertical + horizontal), GIF/MP4 recording, offline OCR, GIF editing (trim / crop / add text / convert to MP4), image upload, voice notes (record + double-click to play), MCP (11 tools), tray menu on all three platforms, custom background and in-app hotkey recording all work. Long capture is still sensitive to sticky headers and animations.
 > The UI ships dark/light themes, 6 accent colours, 7 languages and font switching; the settings window has multiple tabs and remembers where you left off. Pins survive a restart and snap to screen edges.
 > PinSight draws with native Win32 windows and GDI on Windows — no Electron, no Tauri, no WebView. It also builds and runs on macOS and Linux (pins use egui viewports there, with a native system tray on every platform).
 
@@ -87,7 +87,7 @@ PinSight is still iterating quickly: edge cases of scrolling long capture (fixed
 | Custom background | ✅ | Main-window background image with Gaussian blur, dimming veil and cover/contain/stretch fitting |
 | Run at startup | ✅ | Windows registry / Linux `.desktop` / macOS LaunchAgent, one toggle in settings |
 | Portable mode | ✅ | `--portable` or a `pinsight.portable` marker file: config and captures stay inside the install folder |
-| MCP | ✅ | `--mcp` starts the stdio server with 10 tools, including OCR on an image file/base64 |
+| MCP | ✅ | `--mcp` starts `--mcp` starts the stdio server; Settings → AI can also start it with the GUI, and a loopback HTTP endpoint is available. 11 tools, including OCR and AI analysis |
 | Themes | ✅ | System / light / dark, 6 accent colours, instant |
 | Languages | ✅ | 简体中文，繁體中文，English，日本語，한국어，Français，Deutsch |
 | Fonts | ✅ | Auto-matched per UI language, or sans/serif/mono/custom font file; UI font size 8–16 pt steps (default 9 pt) |
@@ -346,7 +346,14 @@ Edit `claude_desktop_config.json`:
 | `start_recording` | `monitor_id?`, `x?`, `y?`, `width?`, `height?`, `fps?` | Start recording |
 | `stop_recording` | — | Stop and return the file path |
 | `long_screenshot` | `monitor_id?`, `x?`, `y?`, `width?`, `height?`, `max_height?` | Scrolling long capture, saved to disk |
+| `ocr_image` | `path` or `base64` | Offline OCR: full text plus a bounding box per word |
+| `ai_analyze` | `path` or `base64`, `prompt?`, `ocr_text?` | Analyse the image with the vision model configured in Settings → AI |
 | `get_status` | — | Version, pin count, recording state, output directory |
+
+`ai_analyze` takes the endpoint, key and model from PinSight's own AI settings, so a client never
+holds the API key. Under `pinsight mcp-http` (no window) the UI-backed tools (capture, pin,
+recording, `get_status`) fail at once with a clear message, while `ocr_image`, `ai_analyze` and
+`long_screenshot` keep working.
 
 Example (JSON-RPC):
 
@@ -360,6 +367,57 @@ MCP coordinates are **physical pixels**. On mixed-DPI multi-monitor setups, conf
 
 ---
 
+## AI analysis
+
+After a capture, asking a model what you are looking at is often faster than scanning it yourself.
+PinSight's AI path talks to **any OpenAI-compatible `/chat/completions` vision endpoint** — no
+vendor lock-in, no SDK:
+
+- **Settings → AI**: enable toggle, provider presets (OpenAI / OpenRouter / Qwen-VL / GLM-4V /
+  Ollama / custom), base URL, API key, model, instruction, answer length, image longest side,
+  timeout, whether to attach OCR text, and a **Test connection** button.
+- **Overlay toolbar**: an `AI` pill next to OCR / Translate. Unconfigured it is dimmed and explains
+  why on hover — never a dead click.
+- **Home Action Bar**: `AI` on the last capture — one click opens the editor and starts the analysis.
+- **CLI**: `pinsight ai <image> --prompt "..."`, windowless, so it can be scripted.
+- **MCP**: the `ai_analyze` tool — the client passes the image (plus optional `prompt` /
+  `ocr_text`) and PinSight supplies endpoint and key.
+
+Example config:
+
+```json
+{
+  "ai": {
+    "enabled": true,
+    "base_url": "https://api.openai.com/v1",
+    "api_key": "sk-...",
+    "model": "gpt-4o-mini",
+    "prompt": "",
+    "max_tokens": 512,
+    "max_side": 1280,
+    "timeout_secs": 60,
+    "include_ocr": true
+  }
+}
+```
+
+Notes:
+
+- **Local endpoints need no key**: when `base_url` points at `127.0.0.1` / `localhost` (Ollama,
+  LM Studio) an empty `api_key` is fine.
+- **The image is scaled before upload**: `max_side` bounds the longest side (default 1280), so a 4K
+  capture shrinks proportionally. Line-art content goes as PNG; anything oversized falls back to
+  JPEG so the endpoint does not reject it.
+- **Offline OCR text as extra context**: with `include_ocr` on, the selection is OCR'd first and
+  sent along, so the model gets exact characters instead of guessing at pixels.
+- **Off by default**: nothing leaves the machine until you configure it. An empty `prompt` uses the
+  built-in instruction ("describe what this shows, then list up to 3 points worth acting on").
+- Readable error classes: not configured / bad URL / missing key / network unreachable / unexpected
+  response / image preparation failed — each localised in the UI and reported as `TAG: detail` by
+  the CLI and MCP.
+
+---
+
 ## Configuration
 
 Config file location:
@@ -368,7 +426,7 @@ Config file location:
 %APPDATA%\PinSight\config.json
 ```
 
-The full default config is [`config.example.json`](config.example.json) — 118 fields covering hotkeys, capture, pins, recording, upload, automation, translation, appearance and UI preferences; copy it as a starting point and trim what you don't need. A short excerpt:
+The full default config is [`config.example.json`](config.example.json) — 121 fields covering hotkeys, capture, pins, recording, upload, automation, translation, appearance and UI preferences; copy it as a starting point and trim what you don't need. A short excerpt:
 
 ```json
 {
@@ -416,7 +474,9 @@ Selected fields (all live in `config.example.json` with comments-free defaults):
 - `translate`: OCR translation provider (`google` / `deepl` / custom endpoint) used by the OCR panel's translate button.
 - `app_keys`: every overlay shortcut as text (`"V"`, `"Ctrl+Z"`), re-typeable without recording.
 - `pin_restore_limit`: how many pins are re-opened after a restart (pins persist via the restore manifest).
-- `mcp_enabled`: reserved; whether MCP starts is decided by `--mcp`.
+- `mcp_enabled`: also start the MCP stdio server with the GUI (equivalent to always passing `--mcp`); `--mcp` still works.
+- `mcp_http_enabled` / `mcp_http_port`: serve the same tools over HTTP on `127.0.0.1` (default port 8712); loopback only.
+- `ai`: vision-model settings — see "AI analysis" below.
 - `theme`: `system` / `light` / `dark`.
 - `accent`: `blue` / `violet` / `emerald` / `amber` / `rose` / `cyan`.
 - `lang`: `zh-hans` / `zh-hant` / `en` / `ja` / `ko` / `fr` / `de`.
@@ -425,7 +485,7 @@ Selected fields (all live in `config.example.json` with comments-free defaults):
 - `bg_image`: main-window background image path, `null` for solid; `bg_blur` is the Gaussian radius (px), `bg_dim` the dimming (0–0.85), `bg_fit` is `cover` / `contain` / `stretch`.
 - `close_to_tray`: closing the main window hides to tray instead of quitting (on by default on Windows; available on all platforms now that the tray is cross-platform).
 - `run_at_startup`: launch at login (Windows registry / Linux autostart / macOS LaunchAgent).
-- `settings_tab`: the remembered settings tab — `general` / `appearance` / `capture` / `pins` / `output` / `controls` (alias `hotkeys`) / `updates` / `about`.
+- `settings_tab`: the remembered settings tab — `general` / `appearance` / `capture` / `pins` / `output` / `controls` (alias `hotkeys`) / `updates` / `ai` / `about`.
 
 Appearance fields are written back as soon as you change them; no restart needed.
 
@@ -537,7 +597,8 @@ PinSight/
 │   ├── upload_presets.rs             # upload provider presets
 │   ├── update.rs                     # update check / download
 │   ├── hdr.rs                        # HDR high-colour detection and correction
-│   ├── mcp.rs                        # hand-written MCP stdio server + 10 tools
+│   ├── ai.rs                         # OpenAI-compatible vision client (AI analysis)
+│   ├── mcp.rs                        # hand-written MCP stdio + HTTP server + 11 tools
 │   ├── config.rs                     # JSON config I/O, portable-mode path resolution
 │   └── util.rs                       # timestamps, PNG, clipboard, path helpers
 └── .gitignore
@@ -644,6 +705,8 @@ Fixed headers, floating buttons, scrollbars and animations can still confuse ove
 - [x] Scrollbar-aware long capture; fixed-header clipping (also horizontal)
 - [x] Control-level smart capture (`Ctrl+Shift+J`, snaps to the UI control under the cursor)
 - [x] MCP tool `ocr_image` (reusing the local OCR engine)
+- [x] AI analysis (OpenAI-compatible vision endpoint; settings + overlay + home + CLI + MCP `ai_analyze`)
+- [x] Loopback HTTP MCP endpoint (`127.0.0.1`) and starting stdio together with the GUI
 - [x] Voice-note click-to-play (double-click a voice pin, or its menu)
 - [x] Pin rotation, shadow, snap alignment (grid + screen-edge)
 - [x] Pins persist across restarts; gallery re-annotate / batch upload / rename

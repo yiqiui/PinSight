@@ -42,6 +42,19 @@
   "long_max_frames": 400,
   "hdr_fix": true,
   "mcp_enabled": false,
+  "mcp_http_enabled": false,
+  "mcp_http_port": 8712,
+  "ai": {
+    "enabled": false,
+    "base_url": "https://api.openai.com/v1",
+    "api_key": "",
+    "model": "gpt-4o-mini",
+    "prompt": "",
+    "max_tokens": 512,
+    "max_side": 1280,
+    "timeout_secs": 60,
+    "include_ocr": true
+  },
   "upload": {
     "enabled": true,
     "backend": "local",
