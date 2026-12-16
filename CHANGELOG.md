@@ -57,6 +57,33 @@ All notable changes to PinSight are documented here. The format follows
   fails the build instead of rendering as tofu. `tools/subset_ui_font.py` can now
   build the Korean subset from Noto Sans CJK on Linux and always routes Hangul to
   the Korean face.
+- **AI analysis.** A capture can now be handed to a vision model, and the answer
+  comes back in the app. `src/ai.rs` is a dependency-free client for **any**
+  OpenAI-compatible `/chat/completions` endpoint (OpenAI, OpenRouter, Qwen-VL,
+  GLM-4V, or a local Ollama / LM Studio server); loopback endpoints need no API
+  key, the image is scaled to a bounded longest side before upload (PNG, JPEG
+  fallback when oversized) and locally recognised OCR text can ride along as
+  context. It is reachable from four places: the overlay toolbar's `AI` pill
+  (with a result panel: answer, copy, ask again), the home page's shared Action
+  Bar (one click opens the editor already analysing), `pinsight ai <image>`, and
+  the MCP tool `ai_analyze`. Off by default, and every blocked state explains
+  itself on hover instead of failing after the click.
+- **Settings → AI.** A new tab beside Updates: enable switch, provider presets,
+  base URL, API key, model, instruction, answer length, image longest side,
+  timeout, include-OCR, and a **Test connection** button that sends one throwaway
+  image so a wrong key or URL is caught before the first capture.
+- **MCP grows up.** `mcp_enabled` is no longer a reserved field: switching it on
+  starts the stdio server together with the GUI, so a client's `command` needs no
+  `args` (and `--mcp` keeps working). A second transport serves the same tools
+  over HTTP on `127.0.0.1` (`POST /mcp`, `GET /health`, batches supported,
+  toggleable at runtime from the settings page — no restart) for clients that
+  cannot spawn a child process; `pinsight mcp-http` runs it windowless. Both
+  transports share one message handler and one request counter, so the tool list
+  cannot diverge. The windowless server fails UI-backed tools immediately with a
+  clear message while `ocr_image` / `ai_analyze` / `long_screenshot` keep working.
+  A repaint hook wakes the idle GUI as soon as a request arrives, so an MCP call
+  is no longer stuck waiting for an unrelated repaint.
+- **New CLI subcommands**: `pinsight ai <image>` and `pinsight mcp-http`.
 
 ### Changed
 
