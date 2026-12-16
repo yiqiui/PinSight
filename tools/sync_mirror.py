@@ -1,48 +1,43 @@
 #!/usr/bin/env python3
-"""Keep cnb.cool/yiqiui/PinSight and github.com/yiqiui/PinSight identical.
+"""Keep cnb.cool/yiqiui/PinSight and github.com/yiqiui/PinSight in step.
 
 Both directions run in the CNB pipeline, which is the one place that holds a
 credential able to write to GitHub (GITHUB_SYNC_TOKEN, imported from a secret
 repository - see README, "Two repositories, one source"). Nothing runs on
 GitHub's side to push code here; GitHub only builds and publishes.
 
-  --direction to-cnb     pulls GitHub's main + tags, makes CNB main match, then
-                         mirrors GitHub Releases - notes and every asset - into
-                         CNB Releases.
+  --direction to-cnb     pulls GitHub's main + tags and makes CNB match.
   --direction to-github  pushes CNB's main + tags to GitHub. A tag GitHub
-                         already has is reported, never rewritten: the release
-                         assets there were built from that commit.
-  --direction both       pull, then Releases, then push - the same three steps
-                         the CNB sync job runs as three stages (kept separate
-                         there so a missing token fails only the last one).
-                         Pulling first is what makes a commit that only existed
-                         on GitHub travel in the merge that brings it here.
+                         already has is reported, never rewritten.
+  --direction both       pull, then push - the same two stages the CNB sync job
+                         runs (kept separate there so a missing token fails only
+                         the last one). Pulling first is what makes a commit
+                         that only existed on GitHub travel in the merge that
+                         brings it here.
 
-GitHub stays the source of truth for tags and Releases - `.github/workflows/
-release.yml` builds the six platform packages there, so CNB mirrors them
-instead of competing. Code flows both ways: whichever side is ahead wins, and
-when both moved the scripts merge (never force-push) so repeated runs converge
-and can never oscillate.
+Only code and tags are mirrored. Release objects and their build artefacts are
+not: `.github/workflows/release.yml` publishes them on GitHub, and that stays
+the only place they are produced or listed. Build outputs are not source, and
+mirroring them means copying binaries and re-uploading them on every run.
 
-Needs git + python3 (stdlib only). The script also reads CNB_TOKEN,
-CNB_API_ENDPOINT and CNB_REPO_SLUG, which every CNB pipeline injects, and
-GITHUB_SYNC_TOKEN, which the sync job imports.
-"""
+Code flows both ways: whichever side is ahead wins, and when both moved the
+scripts merge (never force-push) so repeated runs converge and can never
+oscillate. Each repository keeps its own CI (`.cnb.yml` here, `.github/
+workflows/ci.yml` there): those files are ordinary source and travel with the
+code, they just do not run each other's pipelines.
+
+Needs git + python3 (stdlib only). The script also reads CNB_REPO_SLUG, which
+every CNB pipeline injects, and GITHUB_SYNC_TOKEN, which the sync job imports."""
 
 from __future__ import annotations
 
 import argparse
 import atexit
-import hashlib
-import json
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
 import time
-import urllib.error
-import urllib.request
 
 GITHUB_SLUG = os.environ.get("PINSIGHT_GITHUB_SLUG", "yiqiui/PinSight")
 CNB_SLUG = os.environ.get("PINSIGHT_CNB_SLUG") or os.environ.get("CNB_REPO_SLUG", "yiqiui/PinSight")
@@ -51,8 +46,6 @@ CNB_SLUG = os.environ.get("PINSIGHT_CNB_SLUG") or os.environ.get("CNB_REPO_SLUG"
 # against throwaway local repos (see tools/test_sync_mirror.py).
 GITHUB_URL = os.environ.get("PINSIGHT_GITHUB_URL") or f"https://github.com/{GITHUB_SLUG}.git"
 CNB_URL = os.environ.get("PINSIGHT_CNB_URL") or f"https://cnb.cool/{CNB_SLUG}.git"
-API = os.environ.get("CNB_API_ENDPOINT", "https://api.cnb.cool").rstrip("/")
-TOKEN = os.environ.get("CNB_TOKEN", "")
 # Write access to github.com. Absent on a dev box (where the push half is a
 # no-op against local test repos) and required in the CNB pipeline.
 GITHUB_TOKEN = next(
@@ -63,7 +56,6 @@ GITHUB_TOKEN = next(
 # a push there needs the token. Tests point the URLs at local bare repos.
 GITHUB_HOSTED = GITHUB_URL.startswith(("https://github.com/", "git@github.com:"))
 
-CHUNK = 1 << 20
 IDENTITY = ("PinSight Sync", "sync@pinsight.invalid")
 # `-c` arguments that let git authenticate against github.com; filled in by
 # install_github_credential().
@@ -326,210 +318,6 @@ def sync_tags(direction: str, push_remote: str, dry_run: bool) -> None:
         log(f"tags: {len(tags)} tag(s), {dest_name} already matches")
 
 
-# --------------------------------------------------------------------------
-# Release mirror (GitHub -> CNB)
-# --------------------------------------------------------------------------
-
-
-def cnb_api(method: str, path: str, body=None, raw_url: str | None = None, ok=(200, 201, 204)):
-    url = raw_url or f"{API}/{CNB_SLUG}{path}"
-    headers = {"Authorization": f"Bearer {TOKEN}", "Accept": "application/vnd.cnb.api+json"}
-    data = None
-    if body is not None:
-        data = json.dumps(body).encode()
-        headers["Content-Type"] = "application/json"
-    req = urllib.request.Request(url, data=data, headers=headers, method=method)
-    try:
-        with urllib.request.urlopen(req, timeout=120) as resp:
-            status, payload = resp.status, resp.read()
-    except urllib.error.HTTPError as err:
-        status, payload = err.code, err.read()
-    except urllib.error.URLError as err:
-        fail(f"CNB API {method} {url} unreachable: {err.reason}")
-    if status not in ok:
-        fail(f"CNB API {method} {url} -> {status}: {payload[:300].decode(errors='replace')}")
-    if not payload:
-        return None
-    try:
-        return json.loads(payload)
-    except json.JSONDecodeError:
-        return payload.decode(errors="replace")
-
-
-def cnb_releases() -> dict:
-    """tag_name -> release, following the platform's 50-per-page paging."""
-    out, page = {}, 1
-    while True:
-        batch = cnb_api("GET", f"/-/releases?page={page}&page_size=50") or []
-        for rel in batch:
-            out[rel["tag_name"]] = rel
-        if len(batch) < 50:
-            return out
-        page += 1
-
-
-def github_headers(token: str | None = None) -> dict:
-    """Anonymous GitHub API calls get 60 requests per hour per runner IP, and
-    the CNB runners share theirs - which is how the Release mirror silently
-    stopped keeping up (see github_releases). With a token it is 5000."""
-    headers = {"Accept": "application/vnd.github+json", "User-Agent": "pinsight-mirror"}
-    tok = GITHUB_TOKEN if token is None else token
-    if tok:
-        headers["Authorization"] = f"Bearer {tok}"
-    return headers
-
-
-def github_json(path: str):
-    req = urllib.request.Request(
-        f"https://api.github.com/repos/{GITHUB_SLUG}{path}",
-        headers=github_headers(),
-    )
-    with urllib.request.urlopen(req, timeout=60) as resp:
-        return json.load(resp)
-
-
-def github_releases():
-    """Published releases (oldest first) plus the tag GitHub calls latest.
-
-    `latest` is returned as None when the API call that answers it fails, and
-    the caller then leaves CNB's own `is_latest` alone: clearing it because a
-    rate-limited request could not be made would be worse than being one run
-    late.
-    """
-    try:
-        rels = github_json("/releases?per_page=100")
-    except urllib.error.HTTPError as err:
-        if err.code in (403, 429):
-            if GITHUB_TOKEN:
-                # A token is set, so this is not the anonymous quota: either the
-                # runner IP is throttled anyway or the PAT is wrong. Staying
-                # green here is how CNB's Releases drifted from GitHub's for
-                # hours, so say it out loud instead.
-                fail(
-                    f"GitHub releases list refused ({err.code}) even with GITHUB_SYNC_TOKEN set - "
-                    "check the PAT (contents: read) or retry the run",
-                    5,
-                )
-            log("releases: GitHub API rate limits this runner IP - retry on the next run")
-            return None
-        fail(f"GitHub releases list failed: {err}")
-    except urllib.error.URLError as err:
-        log(f"releases: GitHub unreachable ({err.reason}) - retry on the next run")
-        return None
-    try:
-        latest = github_json("/releases/latest").get("tag_name")
-    except Exception:
-        latest = None
-    published = sorted((r for r in rels if not r.get("draft")), key=lambda r: r.get("published_at") or "")
-    return published, latest
-
-
-def download(url: str, dest: str, expect_size: int) -> str:
-    """Download to dest; returns the sha256 hex digest."""
-    digest, written = hashlib.sha256(), 0
-    req = urllib.request.Request(url, headers={"User-Agent": "pinsight-mirror"})
-    with urllib.request.urlopen(req, timeout=600) as resp, open(dest, "wb") as out:
-        while True:
-            chunk = resp.read(CHUNK)
-            if not chunk:
-                break
-            out.write(chunk)
-            digest.update(chunk)
-            written += len(chunk)
-    if written != expect_size:
-        fail(f"{os.path.basename(dest)}: downloaded {written} bytes, GitHub reports {expect_size}")
-    return digest.hexdigest()
-
-
-def upload_asset(release_id: str, name: str, path: str, size: int) -> None:
-    """CNB's three-step asset upload: ticket -> PUT -> confirm."""
-    ticket = cnb_api(
-        "POST",
-        f"/-/releases/{release_id}/asset-upload-url",
-        {"asset_name": name, "size": size, "overwrite": True, "ttl": 0},
-    )
-    with open(path, "rb") as fh:
-        body = fh.read()
-    put = urllib.request.Request(ticket["upload_url"], data=body, method="PUT")
-    try:
-        with urllib.request.urlopen(put, timeout=900) as resp:
-            if resp.status not in (200, 201, 204):
-                fail(f"upload of {name} returned {resp.status}")
-    except urllib.error.HTTPError as err:
-        fail(f"upload of {name} failed: {err.code} {err.read()[:200].decode(errors='replace')}")
-    cnb_api("POST", "", raw_url=ticket["verify_url"])
-
-
-def mirror_releases(dry_run: bool) -> None:
-    if not TOKEN:
-        fail("CNB_TOKEN is empty - the release mirror needs it")
-    listed = github_releases()
-    if not listed:
-        return
-    published, latest = listed
-    if not published:
-        log("releases: GitHub has none yet")
-        return
-
-    tags, have = refs_under("gh-tags"), cnb_releases()
-    for rel in published:
-        tag = rel["tag_name"]
-        sha = tags.get(tag)
-        if not sha:
-            log(f"releases: {tag} has no tag on CNB yet (code sync brings it) - skipped")
-            continue
-        wanted = {
-            "name": rel.get("name") or tag,
-            "body": rel.get("body") or "",
-            "prerelease": bool(rel.get("prerelease")),
-        }
-        # Unknown latest (API hiccup) means "do not touch this flag".
-        want_latest = None if latest is None else (tag == latest)
-        existing = have.get(tag)
-        if existing is None:
-            log(f"releases: {tag} missing on CNB -> create")
-            if not dry_run:
-                payload = {"tag_name": tag, "target_commitish": sha, "draft": False, **wanted}
-                if want_latest is not None:
-                    payload["make_latest"] = "true" if want_latest else "false"
-                existing = cnb_api("POST", "/-/releases", payload)
-        else:
-            changed = {k: v for k, v in wanted.items() if existing.get(k) != v}
-            if want_latest is not None and bool(existing.get("is_latest")) != want_latest:
-                changed["make_latest"] = "true" if want_latest else "false"
-            if changed:
-                log(f"releases: {tag} metadata differs ({', '.join(sorted(changed))}) -> patch")
-                if not dry_run:
-                    cnb_api("PATCH", f"/-/releases/{existing['id']}", changed)
-                    existing = cnb_api("GET", f"/-/releases/tags/{tag}")
-        if existing is None:
-            for asset in rel.get("assets", []):
-                log(f"releases: {tag}/{asset['name']} would be uploaded ({asset['size']} bytes)")
-            continue
-
-        present = {a["name"]: a for a in (existing.get("assets") or [])}
-        for asset in rel.get("assets", []):
-            name, size = asset["name"], asset["size"]
-            gh_digest = (asset.get("digest") or "").split(":")[-1] or None
-            cur = present.get(name)
-            if cur and cur.get("size") == size and (gh_digest is None or cur.get("hash_value") == gh_digest):
-                continue
-            if dry_run:
-                log(f"releases: {tag}/{name} would be uploaded ({size} bytes)")
-                continue
-            tmpdir = tempfile.mkdtemp(prefix="pinsight-asset-")
-            try:
-                dest = os.path.join(tmpdir, name)
-                log(f"releases: {tag}/{name} <- GitHub ({size} bytes)")
-                digest = download(asset["browser_download_url"], dest, size)
-                if gh_digest and digest != gh_digest:
-                    fail(f"{name}: sha256 {digest} != GitHub's {gh_digest}")
-                upload_asset(existing["id"], name, dest, size)
-            finally:
-                shutil.rmtree(tmpdir, ignore_errors=True)
-        log(f"releases: {tag} mirrored ({len(rel.get('assets', []))} asset(s))")
-
-
 def require_github_token(what: str) -> None:
     """GitHub needs a token to be pushed to; say so in plain words if missing.
 
@@ -547,13 +335,12 @@ def require_github_token(what: str) -> None:
     )
 
 
-def sync_to_cnb(dry_run: bool, no_code: bool, no_releases: bool) -> None:
+def sync_to_cnb(dry_run: bool, no_code: bool) -> None:
     fetch_remote("pinsight-github", GITHUB_URL, "gh-tags")
-    if not no_code:
-        sync_main("pinsight-github", "origin", dry_run)
-        sync_tags("to-cnb", "origin", dry_run)
-    if not no_releases:
-        mirror_releases(dry_run)
+    if no_code:
+        return
+    sync_main("pinsight-github", "origin", dry_run)
+    sync_tags("to-cnb", "origin", dry_run)
 
 
 def sync_to_github(dry_run: bool, no_code: bool) -> None:
@@ -573,8 +360,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--direction", choices=["to-cnb", "to-github", "both"], required=True)
     ap.add_argument("--dry-run", action="store_true", help="report what would change, change nothing")
-    ap.add_argument("--no-code", action="store_true", help="skip branches and tags")
-    ap.add_argument("--no-releases", action="store_true", help="skip the Release mirror")
+    ap.add_argument("--no-code", action="store_true", help="skip main and tags")
     args = ap.parse_args()
 
     started = time.time()
@@ -582,16 +368,14 @@ def main() -> int:
         install_github_credential(GITHUB_TOKEN)
 
     if args.direction == "to-cnb":
-        sync_to_cnb(args.dry_run, args.no_code, args.no_releases)
+        sync_to_cnb(args.dry_run, args.no_code)
     elif args.direction == "to-github":
         sync_to_github(args.dry_run, args.no_code)
     else:
         # Same order and same commands as the sync job in `.cnb.yml`, which
-        # runs this as three stages so a missing token fails only the last one:
-        # pull, Releases, push.
-        sync_to_cnb(args.dry_run, args.no_code, no_releases=True)
-        if not args.no_releases:
-            mirror_releases(args.dry_run)
+        # runs this as two stages so a missing token fails only the last one:
+        # pull, then push.
+        sync_to_cnb(args.dry_run, args.no_code)
         sync_to_github(args.dry_run, args.no_code)
 
     log(f"done in {time.time() - started:.1f}s")
