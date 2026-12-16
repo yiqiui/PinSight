@@ -61,6 +61,9 @@ OTHER COMMANDS:
     pinsight pdf <imgs...> --out book.pdf   images → one PDF
     pinsight gif                            GIF editor CLI
     pinsight voice                          record a voice note
+    pinsight ai <image>                     analyse an image with the vision model
+                                            configured in Settings → AI
+    pinsight mcp-http [--port N] [--ocr]    serve the MCP tools over loopback HTTP
     pinsight update-check [--download]      check GitHub Releases for a build
                                             matching this machine
 ";
@@ -70,6 +73,8 @@ pub fn maybe_run(args: &[String]) -> Option<Result<()>> {
     let (cmd, rest) = args.split_first()?;
     match cmd.as_str() {
         "shot" | "capture" | "screenshot" => Some(run(rest)),
+        "ai" | "analyze" => Some(run_ai(rest)),
+        "mcp-http" => Some(run_mcp_http(rest)),
         "pdf" | "export-pdf" => Some(run_pdf(rest)),
         "gif" => Some(run_gif(rest)),
         "voice" => Some(run_voice(rest)),
@@ -739,6 +744,190 @@ OPTIONS:
     Ok(())
 }
 
+/// `pinsight ai <image> [--prompt "..."] [--model M] [--json]`
+///
+/// The headless twin of the overlay's AI pill: same settings, same request, so
+/// the feature can be scripted and — importantly — verified without a display.
+fn run_ai(args: &[String]) -> Result<()> {
+    const AI_USAGE: &str = "\
+pinsight ai — analyse an image with the vision model from Settings → AI
+
+USAGE:
+    pinsight ai <IMAGE> [OPTIONS]
+
+OPTIONS:
+    --prompt <TEXT>   question or instruction (default: the configured prompt)
+    --model <ID>      override the configured model
+    --no-ocr          do not attach the locally recognised text
+    --json            print a JSON object instead of plain text
+    -h, --help        show this help
+
+The endpoint, key and image size come from config.json (Settings → AI).
+";
+    let mut image: Option<PathBuf> = None;
+    let mut prompt: Option<String> = None;
+    let mut model: Option<String> = None;
+    let mut include_ocr = true;
+    let mut json_out = false;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--prompt" | "-p" => {
+                i += 1;
+                prompt = Some(
+                    args.get(i)
+                        .ok_or_else(|| anyhow!("--prompt needs text"))?
+                        .clone(),
+                );
+            }
+            "--model" | "-m" => {
+                i += 1;
+                model = Some(
+                    args.get(i)
+                        .ok_or_else(|| anyhow!("--model needs an id"))?
+                        .clone(),
+                );
+            }
+            "--no-ocr" => include_ocr = false,
+            "--json" => json_out = true,
+            "-h" | "--help" => {
+                print!("{AI_USAGE}");
+                return Ok(());
+            }
+            other if other.starts_with('-') => {
+                return Err(anyhow!(
+                    "unknown argument `{other}` (try `pinsight ai --help`)"
+                ));
+            }
+            path => {
+                image = Some(PathBuf::from(path));
+            }
+        }
+        i += 1;
+    }
+
+    let path = image.ok_or_else(|| anyhow!("pinsight ai needs an image path"))?;
+    let bytes = std::fs::read(&path).with_context(|| format!("cannot read {}", path.display()))?;
+    let img = image::load_from_memory(&bytes)
+        .with_context(|| format!("cannot decode {}", path.display()))?
+        .to_rgba8();
+
+    let cfg = crate::config::Config::load_or_warn();
+    let proxy = crate::update::proxy_url(&cfg);
+    let prefs = cfg.ai.clone();
+    if !prefs.is_configured() {
+        return Err(anyhow!(
+            "AI is not configured ({}). Enable it in Settings → AI, or set it in config.json.",
+            prefs.blocked_reason().unwrap_or("unknown")
+        ));
+    }
+    let ocr_text = if include_ocr && prefs.include_ocr {
+        crate::ocr::recognize(img.clone())
+            .map(|words| crate::ocr::words_to_text(&words))
+            .ok()
+            .filter(|t| !t.trim().is_empty())
+    } else {
+        None
+    };
+    let effective_model = model.unwrap_or_else(|| prefs.model.clone());
+    let effective_prompt = prompt.unwrap_or_else(|| prefs.effective_prompt().to_string());
+    let req = crate::ai::AiRequest {
+        base_url: &prefs.base_url,
+        api_key: &prefs.api_key,
+        model: &effective_model,
+        prompt: &effective_prompt,
+        max_tokens: prefs.max_tokens,
+        timeout_secs: prefs.timeout_secs,
+        max_side: prefs.max_side,
+        ocr_text: ocr_text.as_deref(),
+        proxy: proxy.as_deref(),
+    };
+    let answer = crate::ai::analyze(&img, &req).map_err(|e| anyhow!("{e}"))?;
+    if json_out {
+        println!(
+            "{}",
+            serde_json::json!({"answer": answer, "model": effective_model, "prompt": effective_prompt})
+        );
+    } else {
+        println!("{answer}");
+    }
+    Ok(())
+}
+
+/// `pinsight mcp-http [--port N]`
+///
+/// Serve the MCP tools over loopback HTTP without the GUI. Useful for verifying
+/// the endpoint in a terminal, and for clients that want an always-on server
+/// without a window. Runs until interrupted.
+fn run_mcp_http(args: &[String]) -> Result<()> {
+    const USAGE: &str = "\
+pinsight mcp-http — serve the MCP tools over HTTP on 127.0.0.1
+
+USAGE:
+    pinsight mcp-http [--port N]
+
+OPTIONS:
+    --port <N>    TCP port (default: the configured port, 8712)
+    -h, --help    show this help
+
+The endpoint accepts JSON-RPC at POST http://127.0.0.1:<port>/mcp and reports
+its state at GET /health. It binds to loopback only.
+";
+    let cfg = crate::config::Config::load_or_warn();
+    let mut port = cfg.mcp_http_port;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--port" => {
+                i += 1;
+                let v = args
+                    .get(i)
+                    .ok_or_else(|| anyhow!("--port needs a number"))?;
+                // Port 0 would let the OS pick an ephemeral port and print a
+                // URL nobody can predict; reject it instead of surprising the
+                // caller.
+                let parsed: u16 = v.parse().context("--port expects a number 1-65535")?;
+                if parsed == 0 {
+                    return Err(anyhow!("--port must be between 1 and 65535"));
+                }
+                port = parsed;
+            }
+            "-h" | "--help" => {
+                print!("{USAGE}");
+                return Ok(());
+            }
+            other => {
+                return Err(anyhow!(
+                    "unknown argument `{other}` (try `pinsight mcp-http --help`)"
+                ));
+            }
+        }
+        i += 1;
+    }
+    // No GUI: UI commands have nobody to serve them. The receiver is dropped,
+    // so a stray send fails at once instead of queueing up forever, and
+    // `headless = true` below makes the UI-backed tools answer with a clear
+    // message before they ever reach the channel.
+    let (tx, _rx) = std::sync::mpsc::channel();
+    // `headless = true`: tools that need the GUI fail at once with a clear
+    // message instead of waiting out the UI reply timeout.
+    let http = crate::mcp::start_http(
+        tx,
+        cfg.save_dir.clone(),
+        port,
+        crate::mcp::new_counter(),
+        true,
+        None,
+    )
+    .with_context(|| format!("cannot listen on 127.0.0.1:{port}"))?;
+    println!("MCP HTTP endpoint: {}", http.url());
+    println!("health:            http://127.0.0.1:{}/health", http.port);
+    println!("Ctrl+C to stop.");
+    loop {
+        std::thread::sleep(Duration::from_secs(3600));
+    }
+}
+
 fn parse_region(value: &str) -> Result<PhysRect> {
     let parts: Vec<&str> = value.split(',').map(|p| p.trim()).collect();
     if parts.len() != 4 {
@@ -783,6 +972,28 @@ mod tests {
         assert_eq!((r.w, r.h), (16384, 16384));
         let r = parse_region("0,0,-50,-50").unwrap();
         assert_eq!((r.w, r.h), (1, 1));
+    }
+
+    #[test]
+    fn ai_and_mcp_http_subcommands_are_claimed() {
+        // `ai --help` / `mcp-http --help` print usage and return before any
+        // network or bind, so they are safe to run in CI.
+        assert!(maybe_run(&["ai".into(), "--help".into()]).unwrap().is_ok());
+        assert!(
+            maybe_run(&["mcp-http".into(), "--help".into()])
+                .unwrap()
+                .is_ok()
+        );
+        // `ai` with no image is a clear error, not a silent no-op.
+        let err = maybe_run(&["ai".into()]).unwrap().unwrap_err();
+        assert!(err.to_string().contains("image"), "{err}");
+        // A bogus flag is rejected instead of being taken for a path.
+        assert!(maybe_run(&["ai".into(), "--nope".into()]).unwrap().is_err());
+        // Port 0 must be refused rather than binding an unpredictable port.
+        let err = maybe_run(&["mcp-http".into(), "--port".into(), "0".into()])
+            .unwrap()
+            .unwrap_err();
+        assert!(err.to_string().contains("65535"), "{err}");
     }
 
     #[test]

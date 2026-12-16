@@ -11,7 +11,7 @@
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::Sender;
 use std::time::Duration;
 
@@ -43,9 +43,9 @@ fn load_image_arg(args: &Value) -> Result<image::RgbaImage, String> {
         .map_err(|e| format!("cannot decode image: {e}"))
 }
 
-pub struct McpHandle {
-    pub requests: Arc<AtomicUsize>,
-}
+/// Handle for the running stdio server. The request counter lives with the
+/// caller ([`new_counter`]) so the stdio and HTTP transports report one number.
+pub struct McpHandle;
 
 #[derive(Debug)]
 pub struct CapturedImage {
@@ -105,18 +105,209 @@ pub enum UiCommand {
     Status {
         reply: Sender<Result<StatusInfo, String>>,
     },
+    /// Snapshot the AI settings (plus the resolved proxy URL) so `ai_analyze`
+    /// can run the request on the MCP thread without the UI thread blocking on
+    /// the network call.
+    AiConfig {
+        reply: Sender<Result<(crate::config::AiPrefs, Option<String>), String>>,
+    },
 }
 
-pub fn start(ui_tx: Sender<UiCommand>, save_dir: PathBuf) -> McpHandle {
-    let requests = Arc::new(AtomicUsize::new(0));
-    let counter = requests.clone();
+/// Callback that makes the GUI repaint, so it picks up a pending
+/// [`UiCommand`] immediately. Without it a request that arrives while the
+/// window is idle (the normal case for an AI client) would wait for the next
+/// unrelated repaint and hit the reply timeout.
+pub type Wake = Arc<dyn Fn() + Send + Sync>;
+
+fn nudge(wake: &Option<Wake>) {
+    if let Some(wake) = wake {
+        wake();
+    }
+}
+
+/// What one MCP server handle needs to answer a request: where to send UI
+/// commands, where long captures are saved, and the shared request counter.
+///
+/// Cloning it into the HTTP listener is why the two transports share one
+/// implementation and therefore one tool set.
+#[derive(Clone)]
+struct Server {
+    ui_tx: Sender<UiCommand>,
+    save_dir: PathBuf,
+    requests: Arc<AtomicUsize>,
+    /// True for `pinsight mcp-http`, which runs without the GUI. Tools that
+    /// need the window then fail immediately with a clear message instead of
+    /// waiting out the UI reply timeout.
+    headless: bool,
+    /// Repaint hook for the GUI process; `None` when headless.
+    wake: Option<Wake>,
+}
+
+impl Server {
+    /// Handle one decoded JSON-RPC message and return the response to write, or
+    /// `None` for a notification (which per JSON-RPC must not be answered).
+    fn handle_message(&self, parsed: &Value) -> Option<Value> {
+        // JSON-RPC envelopes are objects. A top-level scalar or a batch array
+        // (which this server does not implement) must be answered with an
+        // Invalid Request error, not silently treated as a notification.
+        if !parsed.is_object() {
+            return Some(json!({
+                "jsonrpc": "2.0",
+                "id": Value::Null,
+                "error": {"code": -32600, "message": "invalid request (expected a JSON-RPC object)"}
+            }));
+        }
+
+        let is_notification = parsed.get("id").is_none();
+        let id = parsed.get("id").cloned().unwrap_or(Value::Null);
+        let method = parsed.get("method").and_then(Value::as_str).unwrap_or("");
+        let params = parsed.get("params").cloned().unwrap_or(Value::Null);
+
+        if is_notification {
+            return None;
+        }
+
+        self.requests.fetch_add(1, Ordering::Relaxed);
+        Some(match method {
+            "initialize" => {
+                let version = params
+                    .get("protocolVersion")
+                    .and_then(Value::as_str)
+                    .unwrap_or("2025-06-18");
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "protocolVersion": version,
+                        "capabilities": {"tools": {"listChanged": false}},
+                        "serverInfo": {
+                            "name": "pinsight",
+                            "version": env!("CARGO_PKG_VERSION")
+                        },
+                        "instructions": "PinSight exposes native screenshot, pinboard, long-screenshot, recording, OCR and vision-analysis tools."
+                    }
+                })
+            }
+            "ping" => json!({"jsonrpc": "2.0", "id": id, "result": {}}),
+            "tools/list" => json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {"tools": tool_definitions()}
+            }),
+            "resources/list" => json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {"resources": []}
+            }),
+            "prompts/list" => json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {"prompts": []}
+            }),
+            "tools/call" => {
+                let name = params.get("name").and_then(Value::as_str).unwrap_or("");
+                let args = params.get("arguments").cloned().unwrap_or(json!({}));
+                // Wake the GUI *before* the call blocks on the reply.
+                if !self.headless {
+                    nudge(&self.wake);
+                }
+                let outcome = if self.headless && needs_ui(name) {
+                    Err(format!(
+                        "`{name}` needs the PinSight window. Start the app with MCP enabled \
+                         (Settings → AI → Start with the GUI) instead of `pinsight mcp-http`."
+                    ))
+                } else {
+                    call_tool(
+                        name,
+                        &args,
+                        &self.ui_tx,
+                        &self.save_dir,
+                        self.headless,
+                        &self.wake,
+                    )
+                };
+                match outcome {
+                    Ok(text) => json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "content": [{"type": "text", "text": text}],
+                            "isError": false
+                        }
+                    }),
+                    Err(err) => json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "content": [{"type": "text", "text": err}],
+                            "isError": true
+                        }
+                    }),
+                }
+            }
+            _ => json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": {"code": -32601, "message": format!("method not found: {method}")}
+            }),
+        })
+    }
+
+    /// Answer a whole JSON body: either one message or a batch array, which
+    /// JSON-RPC 2.0 defines as a list of independent messages. Used by the HTTP
+    /// transport; stdio sends single lines and calls `handle_message` directly.
+    fn handle_body(&self, body: &Value) -> Value {
+        match body {
+            Value::Array(items) => {
+                let out: Vec<Value> = items
+                    .iter()
+                    .filter_map(|item| self.handle_message(item))
+                    .collect();
+                if out.is_empty() {
+                    Value::Null
+                } else {
+                    Value::Array(out)
+                }
+            }
+            other => self.handle_message(other).unwrap_or(Value::Null),
+        }
+    }
+}
+
+/// A fresh request counter. Shared by the stdio and HTTP transports so one
+/// number describes everything the server answered in this session.
+pub fn new_counter() -> Arc<AtomicUsize> {
+    Arc::new(AtomicUsize::new(0))
+}
+
+/// How many tools the server advertises (shown in the settings page).
+pub fn tool_count() -> usize {
+    tool_definitions()
+        .as_array()
+        .map(Vec::len)
+        .unwrap_or_default()
+}
+
+pub fn start(
+    ui_tx: Sender<UiCommand>,
+    save_dir: PathBuf,
+    requests: Arc<AtomicUsize>,
+    wake: Option<Wake>,
+) -> McpHandle {
+    let server = Server {
+        ui_tx,
+        save_dir,
+        requests,
+        headless: false,
+        wake,
+    };
     let handle = std::thread::Builder::new()
         .name("pinsight-mcp".into())
-        .spawn(move || serve_stdio(ui_tx, save_dir, counter));
+        .spawn(move || serve_stdio(server));
     if let Err(err) = handle {
         tracing::error!(%err, "could not spawn MCP thread");
     }
-    McpHandle { requests }
+    McpHandle
 }
 
 /// Hard cap for a single NDJSON request. MCP requests are small JSON objects;
@@ -201,7 +392,7 @@ fn finish_line(mut buf: Vec<u8>, too_long: bool, eof: bool) -> LineOutcome {
     }
 }
 
-fn serve_stdio(ui_tx: Sender<UiCommand>, save_dir: PathBuf, requests: Arc<AtomicUsize>) {
+fn serve_stdio(server: Server) {
     tracing::info!("MCP stdio server listening");
     let stdin = std::io::stdin();
     let mut reader = stdin.lock();
@@ -248,95 +439,9 @@ fn serve_stdio(ui_tx: Sender<UiCommand>, save_dir: PathBuf, requests: Arc<Atomic
             continue;
         };
 
-        // JSON-RPC envelopes are objects. A top-level scalar or a batch array
-        // (which this server does not implement) must be answered with an
-        // Invalid Request error, not silently treated as a notification.
-        if !message.is_object() {
-            let err = json!({
-                "jsonrpc": "2.0",
-                "id": Value::Null,
-                "error": {"code": -32600, "message": "invalid request (expected a JSON-RPC object)"}
-            });
-            write_message(&mut stdout, &err);
-            continue;
+        if let Some(response) = server.handle_message(&message) {
+            write_message(&mut stdout, &response);
         }
-
-        let is_notification = message.get("id").is_none();
-        let id = message.get("id").cloned().unwrap_or(Value::Null);
-        let method = message.get("method").and_then(Value::as_str).unwrap_or("");
-        let params = message.get("params").cloned().unwrap_or(Value::Null);
-
-        if is_notification {
-            continue;
-        }
-
-        requests.fetch_add(1, Ordering::Relaxed);
-        let response = match method {
-            "initialize" => {
-                let version = params
-                    .get("protocolVersion")
-                    .and_then(Value::as_str)
-                    .unwrap_or("2025-06-18");
-                json!({
-                    "jsonrpc": "2.0",
-                    "id": id,
-                    "result": {
-                        "protocolVersion": version,
-                        "capabilities": {"tools": {"listChanged": false}},
-                        "serverInfo": {
-                            "name": "pinsight",
-                            "version": env!("CARGO_PKG_VERSION")
-                        },
-                        "instructions": "PinSight exposes native screenshot, pinboard, long-screenshot and recording tools."
-                    }
-                })
-            }
-            "ping" => json!({"jsonrpc": "2.0", "id": id, "result": {}}),
-            "tools/list" => json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "result": {"tools": tool_definitions()}
-            }),
-            "resources/list" => json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "result": {"resources": []}
-            }),
-            "prompts/list" => json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "result": {"prompts": []}
-            }),
-            "tools/call" => {
-                let name = params.get("name").and_then(Value::as_str).unwrap_or("");
-                let args = params.get("arguments").cloned().unwrap_or(json!({}));
-                match call_tool(name, &args, &ui_tx, &save_dir) {
-                    Ok(text) => json!({
-                        "jsonrpc": "2.0",
-                        "id": id,
-                        "result": {
-                            "content": [{"type": "text", "text": text}],
-                            "isError": false
-                        }
-                    }),
-                    Err(err) => json!({
-                        "jsonrpc": "2.0",
-                        "id": id,
-                        "result": {
-                            "content": [{"type": "text", "text": err}],
-                            "isError": true
-                        }
-                    }),
-                }
-            }
-            _ => json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "error": {"code": -32601, "message": format!("method not found: {method}")}
-            }),
-        };
-
-        write_message(&mut stdout, &response);
     }
 }
 
@@ -345,11 +450,285 @@ fn write_message(stdout: &mut std::io::Stdout, value: &Value) {
     let _ = stdout.flush();
 }
 
+/// Handle for a running loopback HTTP endpoint. Dropping it (or calling
+/// [`McpHttp::stop`]) shuts the listener down again, which is what the settings
+/// toggle needs: no restart required.
+pub struct McpHttp {
+    pub port: u16,
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl McpHttp {
+    /// The URL a client should POST to.
+    pub fn url(&self) -> String {
+        format!("http://127.0.0.1:{}/mcp", self.port)
+    }
+
+    /// Stop accepting connections. The listener polls its stop flag, so this
+    /// returns promptly without waiting for a client to connect.
+    pub fn stop(mut self) {
+        self.shutdown();
+    }
+
+    fn shutdown(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(handle) = self.thread.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for McpHttp {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+/// Hard cap on one HTTP request body. A `capture_region` with base64 pixels is
+/// the biggest legitimate payload; 32 MiB covers it with room to spare while
+/// still bounding a hostile client.
+const MAX_HTTP_BODY: usize = 32 * 1024 * 1024;
+
+/// Cap on the request line + header block. 8 KiB is generous for the handful
+/// of headers a JSON-RPC client sends and keeps a header-flooding client from
+/// growing the buffer without bound.
+const MAX_HTTP_HEAD: usize = 8 * 1024;
+
+/// Serve the same MCP tools over HTTP on the **loopback** interface, so a client
+/// that cannot spawn a stdio child process (or a browser-based tool) can still
+/// call them. Bound to 127.0.0.1 only — nothing is exposed to the network — and
+/// deliberately tiny: one request per connection, no keep-alive, no TLS, no auth
+/// (loopback is the trust boundary).
+pub fn start_http(
+    ui_tx: Sender<UiCommand>,
+    save_dir: PathBuf,
+    port: u16,
+    requests: Arc<AtomicUsize>,
+    headless: bool,
+    wake: Option<Wake>,
+) -> std::io::Result<McpHttp> {
+    let listener = std::net::TcpListener::bind(("127.0.0.1", port))?;
+    let bound = listener.local_addr().map(|a| a.port()).unwrap_or(port);
+    // Non-blocking accept with a short sleep instead of a second "wake up" TCP
+    // connection: a stop cannot be eaten by a real client's request.
+    listener.set_nonblocking(true)?;
+    let server = Server {
+        ui_tx,
+        save_dir,
+        requests: requests.clone(),
+        headless,
+        wake,
+    };
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_flag = stop.clone();
+    let thread = std::thread::Builder::new()
+        .name("pinsight-mcp-http".into())
+        .spawn(move || {
+            tracing::info!(port = bound, "MCP HTTP endpoint listening on 127.0.0.1");
+            while !stop_flag.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        // A blocking client must not stall the next one.
+                        let _ = stream.set_nonblocking(false);
+                        let server = server.clone();
+                        let _ = std::thread::Builder::new()
+                            .name("pinsight-mcp-conn".into())
+                            .spawn(move || {
+                                if let Err(err) = serve_http_conn(stream, &server) {
+                                    tracing::debug!(%err, "MCP HTTP connection ended");
+                                }
+                            });
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(120));
+                    }
+                    Err(err) => {
+                        tracing::warn!(%err, "MCP HTTP accept failed");
+                        std::thread::sleep(Duration::from_millis(200));
+                    }
+                }
+            }
+            tracing::info!("MCP HTTP endpoint stopped");
+        })?;
+    Ok(McpHttp {
+        port: bound,
+        stop,
+        thread: Some(thread),
+    })
+}
+
+/// Read one HTTP request off `stream`, dispatch it, write the response.
+fn serve_http_conn(mut stream: std::net::TcpStream, server: &Server) -> std::io::Result<()> {
+    use std::io::Read as _;
+
+    stream.set_read_timeout(Some(Duration::from_secs(30)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(30)))?;
+
+    // ---- request line + headers -------------------------------------------
+    // Read in chunks, not byte by byte: a header block is a few hundred bytes
+    // and a per-byte `read` would be ~200 syscalls per request.
+    let mut raw = Vec::new();
+    let mut chunk = [0u8; 1024];
+    // Stop at the end of the header block (or at the cap, so a client that
+    // never sends the terminator cannot grow this buffer without bound).
+    let header_end = loop {
+        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+            break Some(pos);
+        }
+        if raw.len() >= MAX_HTTP_HEAD {
+            break None;
+        }
+        match stream.read(&mut chunk) {
+            Ok(0) => break None,
+            Ok(n) => raw.extend_from_slice(&chunk[..n]),
+            Err(_) => break None,
+        }
+    };
+    let Some(header_end) = header_end else {
+        return respond(
+            &mut stream,
+            400,
+            "Bad Request",
+            r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"malformed request"}}"#,
+        );
+    };
+    // Anything read past the header block is already body bytes.
+    let leftover = raw.split_off(header_end + 4);
+    let head_text = String::from_utf8_lossy(&raw).to_string();
+    let mut lines = head_text.split("\r\n");
+    let request_line = lines.next().unwrap_or("");
+    let mut parts = request_line.split_whitespace();
+    let method = parts.next().unwrap_or("");
+    let path = parts.next().unwrap_or("/");
+
+    let mut content_length = 0usize;
+    for line in lines {
+        if let Some((name, value)) = line.split_once(':') {
+            if name.trim().eq_ignore_ascii_case("content-length") {
+                content_length = value.trim().parse().unwrap_or(0);
+            }
+        }
+    }
+    if content_length > MAX_HTTP_BODY {
+        return respond(
+            &mut stream,
+            413,
+            "Payload Too Large",
+            r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"request too large"}}"#,
+        );
+    }
+
+    // ---- route -------------------------------------------------------------
+    // CORS preflight: a browser-based client sends OPTIONS before the POST.
+    if method == "OPTIONS" {
+        return respond(&mut stream, 204, "No Content", "");
+    }
+    let route = path.split('?').next().unwrap_or("/");
+    if method == "GET" && (route == "/health" || route == "/") {
+        let body = json!({
+            "server": "pinsight",
+            "version": env!("CARGO_PKG_VERSION"),
+            "transport": "http",
+            "endpoint": "/mcp",
+            "requests": server.requests.load(Ordering::Relaxed)
+        })
+        .to_string();
+        return respond(&mut stream, 200, "OK", &body);
+    }
+    if method != "POST" || (route != "/mcp" && route != "/") {
+        return respond(
+            &mut stream,
+            404,
+            "Not Found",
+            r#"{"error":"POST JSON-RPC to /mcp"}"#,
+        );
+    }
+
+    // ---- body --------------------------------------------------------------
+    // `leftover` may already hold the first body bytes (a client that sent
+    // headers and body in one write), so only the remainder is read.
+    let mut body = leftover;
+    if body.len() > content_length {
+        body.truncate(content_length);
+    }
+    if body.len() < content_length {
+        let start = body.len();
+        body.resize(content_length, 0);
+        if stream.read_exact(&mut body[start..]).is_err() {
+            return respond(
+                &mut stream,
+                400,
+                "Bad Request",
+                r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"incomplete body"}}"#,
+            );
+        }
+    }
+    let Ok(parsed) = serde_json::from_slice::<Value>(&body) else {
+        return respond(
+            &mut stream,
+            400,
+            "Bad Request",
+            r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"parse error"}}"#,
+        );
+    };
+
+    let reply = server.handle_body(&parsed);
+    if reply.is_null() {
+        // A notification (or an all-notification batch) gets no body.
+        return respond(&mut stream, 202, "Accepted", "");
+    }
+    let text = serde_json::to_string(&reply).unwrap_or_else(|_| "{}".into());
+    respond(&mut stream, 200, "OK", &text)
+}
+
+fn respond(
+    stream: &mut std::net::TcpStream,
+    code: u16,
+    reason: &str,
+    body: &str,
+) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let head = format!(
+        "HTTP/1.1 {code} {reason}\r\n\
+         Content-Type: application/json\r\n\
+         Content-Length: {}\r\n\
+         Connection: close\r\n\
+         Access-Control-Allow-Origin: *\r\n\
+         Access-Control-Allow-Headers: Content-Type\r\n\
+         Access-Control-Allow-Methods: POST, GET, OPTIONS\r\n\
+         \r\n",
+        body.len()
+    );
+    stream.write_all(head.as_bytes())?;
+    stream.write_all(body.as_bytes())?;
+    stream.flush()
+}
+
+/// Tools that are answered by the GUI thread, so a headless server cannot
+/// serve them. `ocr_image`, `ai_analyze` and `long_screenshot` run entirely on
+/// the MCP thread and therefore work without the window.
+fn needs_ui(tool: &str) -> bool {
+    matches!(
+        tool,
+        "capture_screenshot"
+            | "capture_region"
+            | "pin_image"
+            | "list_pins"
+            | "close_pin"
+            | "start_recording"
+            | "stop_recording"
+            | "get_status"
+    )
+}
+
 fn call_tool(
     name: &str,
     args: &Value,
     ui_tx: &Sender<UiCommand>,
     save_dir: &std::path::Path,
+    headless: bool,
+    wake: &Option<Wake>,
 ) -> Result<String, String> {
     match name {
         "capture_screenshot" => {
@@ -534,6 +913,56 @@ fn call_tool(
             })
             .to_string())
         }
+        "ai_analyze" => {
+            // Vision-model analysis of an image. The prompt and the image are
+            // per-call; the endpoint, key and model come from the app's AI
+            // settings, so a client never has to hold the API key.
+            let image = load_image_arg(args)?;
+            let (prefs, proxy) = ai_prefs(ui_tx, headless, wake);
+            if !prefs.is_configured() {
+                return Err(format!(
+                    "AI analysis is not configured in PinSight ({}). Enable it in Settings → AI.",
+                    prefs.blocked_reason().unwrap_or("unknown")
+                ));
+            }
+            let prompt = args
+                .get("prompt")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|p| !p.is_empty());
+            let effective = prompt
+                .unwrap_or_else(|| prefs.effective_prompt())
+                .to_string();
+            // OCR text: taken from the call when given, otherwise recognised
+            // locally when the setting asks for it, so the model can lean on
+            // exact characters instead of guessing at pixels.
+            let ocr_text = match args.get("ocr_text").and_then(Value::as_str) {
+                Some(text) => Some(text.to_string()),
+                None if prefs.include_ocr => crate::ocr::recognize(image.clone())
+                    .map(|words| crate::ocr::words_to_text(&words))
+                    .ok()
+                    .filter(|t| !t.trim().is_empty()),
+                None => None,
+            };
+            let req = crate::ai::AiRequest {
+                base_url: &prefs.base_url,
+                api_key: &prefs.api_key,
+                model: &prefs.model,
+                prompt: &effective,
+                max_tokens: prefs.max_tokens,
+                timeout_secs: prefs.timeout_secs,
+                max_side: prefs.max_side,
+                ocr_text: ocr_text.as_deref(),
+                proxy: proxy.as_deref(),
+            };
+            let answer = crate::ai::analyze(&image, &req)?;
+            Ok(json!({
+                "answer": answer,
+                "model": prefs.model,
+                "prompt": effective
+            })
+            .to_string())
+        }
         "get_status" => {
             let (tx, rx) = std::sync::mpsc::channel();
             ui_tx
@@ -553,6 +982,32 @@ fn call_tool(
         }
         _ => Err(format!("unknown tool: {name}")),
     }
+}
+
+/// The AI settings (and resolved proxy) to use for a tool call.
+///
+/// Preferred source is the running app, so an edit on the settings page takes
+/// effect immediately. The headless server has no UI thread to ask, so it reads
+/// the on-disk config — that is what lets a windowless server run `ai_analyze`.
+fn ai_prefs(
+    ui_tx: &Sender<UiCommand>,
+    headless: bool,
+    wake: &Option<Wake>,
+) -> (crate::config::AiPrefs, Option<String>) {
+    if !headless {
+        let (tx, rx) = std::sync::mpsc::channel();
+        if ui_tx.send(UiCommand::AiConfig { reply: tx }).is_ok() {
+            // Wake again: the earlier nudge happened before this send, so an
+            // idle window may have already repainted and gone back to sleep.
+            nudge(wake);
+            if let Ok(Ok(settings)) = rx.recv_timeout(Duration::from_secs(2)) {
+                return settings;
+            }
+        }
+    }
+    let cfg = crate::config::Config::load();
+    let proxy = crate::update::proxy_url(&cfg);
+    (cfg.ai, proxy)
 }
 
 fn capture(
@@ -700,6 +1155,19 @@ fn tool_definitions() -> Value {
             }
         },
         {
+            "name": "ai_analyze",
+            "description": "Analyse an image with the vision model configured in PinSight (Settings → AI). Pass `prompt` for a specific question; it defaults to describing the screenshot and suggesting next steps. Returns the model's answer as text.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Path to an image file"},
+                    "base64": {"type": "string", "description": "Base64-encoded PNG/JPEG image"},
+                    "prompt": {"type": "string", "description": "Question or instruction for the model"},
+                    "ocr_text": {"type": "string", "description": "Text already recognised from the image, sent as extra context"}
+                }
+            }
+        },
+        {
             "name": "get_status",
             "description": "Return PinSight version, pin count, recording state and output folder.",
             "inputSchema": {"type": "object", "properties": {}}
@@ -786,6 +1254,400 @@ mod tests {
         assert!(matches!(next(&mut input, MAX_LINE_BYTES), LineOutcome::Eof));
     }
 
+    /// A `Server` backed by a channel whose receiver the test keeps, so the
+    /// UI-command side can be asserted on.
+    fn test_server() -> (super::Server, std::sync::mpsc::Receiver<super::UiCommand>) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let server = super::Server {
+            ui_tx: tx,
+            save_dir: std::env::temp_dir(),
+            requests: super::new_counter(),
+            headless: false,
+            wake: None,
+        };
+        (server, rx)
+    }
+
+    #[test]
+    fn initialize_and_tools_list_answer_over_the_shared_handler() {
+        let (server, _rx) = test_server();
+        let init = server
+            .handle_message(&json!({
+                "jsonrpc": "2.0", "id": 1, "method": "initialize",
+                "params": {"protocolVersion": "2025-06-18"}
+            }))
+            .unwrap();
+        assert_eq!(init["result"]["serverInfo"]["name"], "pinsight");
+        assert_eq!(init["result"]["protocolVersion"], "2025-06-18");
+
+        let list = server
+            .handle_message(&json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}))
+            .unwrap();
+        let names: Vec<&str> = list["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t.get("name").and_then(Value::as_str))
+            .collect();
+        assert!(names.contains(&"capture_screenshot"), "{names:?}");
+        assert!(names.contains(&"ai_analyze"), "{names:?}");
+        assert_eq!(
+            server.requests.load(std::sync::atomic::Ordering::Relaxed),
+            2
+        );
+    }
+
+    #[test]
+    fn notifications_get_no_response_but_unknown_methods_do() {
+        let (server, _rx) = test_server();
+        // JSON-RPC: a message without an id is a notification and must not be
+        // answered, or an MCP client will see a stray frame.
+        assert!(
+            server
+                .handle_message(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))
+                .is_none()
+        );
+        let unknown = server
+            .handle_message(&json!({"jsonrpc": "2.0", "id": 3, "method": "nope"}))
+            .unwrap();
+        assert_eq!(unknown["error"]["code"], -32601);
+    }
+
+    #[test]
+    fn non_object_messages_are_invalid_requests() {
+        let (server, _rx) = test_server();
+        let reply = server.handle_message(&json!("hello")).unwrap();
+        assert_eq!(reply["error"]["code"], -32600);
+        let reply = server.handle_message(&json!([1, 2, 3])).unwrap();
+        assert_eq!(reply["error"]["code"], -32600);
+    }
+
+    #[test]
+    fn batch_bodies_answer_each_message_and_skip_notifications() {
+        let (server, _rx) = test_server();
+        let reply = server.handle_body(&json!([
+            {"jsonrpc": "2.0", "id": 1, "method": "ping"},
+            {"jsonrpc": "2.0", "method": "notifications/initialized"},
+            {"jsonrpc": "2.0", "id": 2, "method": "ping"}
+        ]));
+        let items = reply.as_array().unwrap();
+        assert_eq!(items.len(), 2, "the notification must not be answered");
+        assert_eq!(items[0]["id"], 1);
+        assert_eq!(items[1]["id"], 2);
+    }
+
+    #[test]
+    fn a_tools_call_reaches_the_ui_command_channel() {
+        let (server, rx) = test_server();
+        // `list_pins` is answered entirely by the UI thread, so the reply must
+        // be produced from the command that landed on the channel.
+        let handle = std::thread::spawn(move || {
+            if let Ok(super::UiCommand::ListPins { reply }) =
+                rx.recv_timeout(std::time::Duration::from_secs(5))
+            {
+                let _ = reply.send(Ok(vec![super::PinSummary {
+                    id: 7,
+                    width: 10,
+                    height: 20,
+                    x: 1.0,
+                    y: 2.0,
+                }]));
+            }
+        });
+        let reply = server
+            .handle_message(&json!({
+                "jsonrpc": "2.0", "id": 9, "method": "tools/call",
+                "params": {"name": "list_pins", "arguments": {}}
+            }))
+            .unwrap();
+        handle.join().unwrap();
+        let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("\"id\": 7"), "{text}");
+        assert_eq!(reply["result"]["isError"], false);
+    }
+
+    #[test]
+    fn an_unknown_tool_is_an_error_result_not_a_crash() {
+        let (server, _rx) = test_server();
+        let reply = server
+            .handle_message(&json!({
+                "jsonrpc": "2.0", "id": 10, "method": "tools/call",
+                "params": {"name": "does_not_exist", "arguments": {}}
+            }))
+            .unwrap();
+        assert_eq!(reply["result"]["isError"], true);
+        let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("unknown tool"), "{text}");
+    }
+
+    #[test]
+    fn ai_analyze_refuses_an_image_before_any_ui_config() {
+        // No answer on the channel means the settings request times out; the
+        // tool must report that instead of hanging forever or panicking.
+        let (server, _rx) = test_server();
+        let reply = server
+            .handle_message(&json!({
+                "jsonrpc": "2.0", "id": 11, "method": "tools/call",
+                "params": {"name": "ai_analyze", "arguments": {"base64": "!!!not-base64"}}
+            }))
+            .unwrap();
+        assert_eq!(reply["result"]["isError"], true);
+    }
+
+    /// POST a JSON body to the loopback endpoint and return (status, body).
+    /// Written on a raw TcpStream so the test checks the actual wire framing
+    /// (status line, headers, Content-Length) rather than the server's own
+    /// helpers.
+    fn http_post(port: u16, path: &str, body: &str) -> (String, String) {
+        use std::io::{Read as _, Write as _};
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+            .unwrap();
+        let req = format!(
+            "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        stream.write_all(req.as_bytes()).unwrap();
+        let mut raw = String::new();
+        stream.read_to_string(&mut raw).unwrap();
+        let (head, payload) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
+        let status = head.lines().next().unwrap_or("").to_string();
+        (status, payload.to_string())
+    }
+
+    fn http_get(port: u16, path: &str) -> (String, String) {
+        use std::io::{Read as _, Write as _};
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+            .unwrap();
+        let req = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+        stream.write_all(req.as_bytes()).unwrap();
+        let mut raw = String::new();
+        stream.read_to_string(&mut raw).unwrap();
+        let (head, payload) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
+        let status = head.lines().next().unwrap_or("").to_string();
+        (status, payload.to_string())
+    }
+
+    #[test]
+    fn http_endpoint_serves_jsonrpc_on_loopback() {
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let counter = super::new_counter();
+        let handle = super::start_http(
+            tx,
+            std::env::temp_dir(),
+            0, // ephemeral port: never collides with a real service
+            counter.clone(),
+            false,
+            None,
+        )
+        .unwrap();
+        let port = handle.port;
+        assert!(port > 0);
+
+        // GET /health answers without a JSON-RPC envelope.
+        let (status, body) = http_get(port, "/health");
+        assert!(status.contains("200"), "{status}");
+        let health: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(health["server"], "pinsight");
+        assert_eq!(health["endpoint"], "/mcp");
+
+        // POST /mcp runs a real JSON-RPC round trip.
+        let (status, body) = http_post(
+            port,
+            "/mcp",
+            &json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}).to_string(),
+        );
+        assert!(status.contains("200"), "{status}");
+        let reply: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(reply["result"]["serverInfo"]["name"], "pinsight");
+
+        // A batch is answered message by message.
+        let (_, body) = http_post(
+            port,
+            "/mcp",
+            &json!([
+                {"jsonrpc": "2.0", "id": 2, "method": "ping"},
+                {"jsonrpc": "2.0", "id": 3, "method": "tools/list"}
+            ])
+            .to_string(),
+        );
+        let batch: Value = serde_json::from_str(&body).unwrap();
+        let items = batch.as_array().unwrap();
+        assert_eq!(items.len(), 2);
+        assert!(items[1]["result"]["tools"].is_array());
+
+        // A notification is accepted with no body.
+        let (status, body) = http_post(
+            port,
+            "/mcp",
+            &json!({"jsonrpc": "2.0", "method": "notifications/initialized"}).to_string(),
+        );
+        assert!(status.contains("202"), "{status}");
+        assert!(body.is_empty(), "{body}");
+
+        // Garbage in -> 400 with a JSON-RPC parse error, not a panic.
+        let (status, body) = http_post(port, "/mcp", "{not json");
+        assert!(status.contains("400"), "{status}");
+        assert!(body.contains("-32700"), "{body}");
+
+        // Wrong path / method -> 404.
+        let (status, _) = http_get(port, "/nope");
+        assert!(status.contains("404"), "{status}");
+
+        // The shared counter saw the answered requests (initialize, 2 in the
+        // batch — the notification does not count).
+        assert_eq!(counter.load(std::sync::atomic::Ordering::Relaxed), 3);
+        handle.stop();
+    }
+
+    /// Write the headers and the body in two separate writes, with a pause
+    /// between: the server must read the remainder instead of assuming the
+    /// first `read` returned a whole request.
+    #[test]
+    fn http_endpoint_reassembles_a_split_request() {
+        use std::io::{Read as _, Write as _};
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let handle = super::start_http(
+            tx,
+            std::env::temp_dir(),
+            0,
+            super::new_counter(),
+            false,
+            None,
+        )
+        .unwrap();
+        let body = json!({"jsonrpc": "2.0", "id": 1, "method": "ping"}).to_string();
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", handle.port)).unwrap();
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+            .unwrap();
+        let head = format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        );
+        stream.write_all(head.as_bytes()).unwrap();
+        stream.flush().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        stream.write_all(body.as_bytes()).unwrap();
+        stream.flush().unwrap();
+
+        let mut raw = String::new();
+        stream.read_to_string(&mut raw).unwrap();
+        let (_, payload) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
+        let reply: Value = serde_json::from_str(payload).unwrap();
+        assert_eq!(reply["id"], 1);
+        assert!(reply["result"].is_object(), "{payload}");
+        handle.stop();
+    }
+
+    #[test]
+    fn http_endpoint_rejects_a_truncated_request_without_panicking() {
+        use std::io::{Read as _, Write as _};
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let handle = super::start_http(
+            tx,
+            std::env::temp_dir(),
+            0,
+            super::new_counter(),
+            false,
+            None,
+        )
+        .unwrap();
+        // Announce 200 bytes of body, send 10, then close: the server must
+        // answer 400 rather than hang or index out of bounds.
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", handle.port)).unwrap();
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+            .unwrap();
+        let head = "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 200\r\n\r\n";
+        stream.write_all(head.as_bytes()).unwrap();
+        stream.write_all(b"0123456789").unwrap();
+        stream.flush().unwrap();
+        stream
+            .shutdown(std::net::Shutdown::Write)
+            .expect("half-close");
+        let mut raw = String::new();
+        let _ = stream.read_to_string(&mut raw);
+        assert!(raw.contains("400"), "{raw}");
+        handle.stop();
+    }
+
+    #[test]
+    fn http_endpoint_reports_a_busy_port_instead_of_panicking() {
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let first = super::start_http(
+            tx.clone(),
+            std::env::temp_dir(),
+            0,
+            super::new_counter(),
+            false,
+            None,
+        )
+        .unwrap();
+        // A second server on the same port must fail with an error the settings
+        // page can show, not abort the process.
+        let second = super::start_http(
+            tx,
+            std::env::temp_dir(),
+            first.port,
+            super::new_counter(),
+            false,
+            None,
+        );
+        assert!(second.is_err());
+        first.stop();
+    }
+
+    #[test]
+    fn headless_mode_fails_ui_tools_at_once_and_keeps_local_ones() {
+        // `needs_ui` is the gate that stops a windowless server from hanging on
+        // tools only the GUI thread can answer.
+        for tool in [
+            "capture_screenshot",
+            "capture_region",
+            "pin_image",
+            "list_pins",
+            "close_pin",
+            "start_recording",
+            "stop_recording",
+            "get_status",
+        ] {
+            assert!(super::needs_ui(tool), "{tool} needs the UI");
+        }
+        for tool in ["ocr_image", "ai_analyze", "long_screenshot"] {
+            assert!(!super::needs_ui(tool), "{tool} must run headless");
+        }
+
+        // A headless server answers fast — the test would take 5 s (the UI
+        // reply timeout) if the gate were missing.
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let server = super::Server {
+            ui_tx: tx,
+            save_dir: std::env::temp_dir(),
+            requests: super::new_counter(),
+            headless: true,
+            wake: None,
+        };
+        let started = std::time::Instant::now();
+        let reply = server
+            .handle_message(&json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": "get_status", "arguments": {}}
+            }))
+            .unwrap();
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(1),
+            "headless UI tools must fail immediately"
+        );
+        assert_eq!(reply["result"]["isError"], true);
+        let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("needs the PinSight window"), "{text}");
+    }
+
     #[test]
     fn ocr_image_tool_is_advertised() {
         let defs = super::tool_definitions();
@@ -799,7 +1661,11 @@ mod tests {
             names.contains(&"ocr_image"),
             "ocr_image tool must be listed"
         );
-        assert_eq!(names.len(), 10, "nine original tools + ocr_image");
+        assert!(
+            names.contains(&"ai_analyze"),
+            "ai_analyze tool must be listed"
+        );
+        assert_eq!(names.len(), 11, "ten tools + ai_analyze");
     }
 
     #[test]
