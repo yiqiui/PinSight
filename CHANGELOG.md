@@ -6,6 +6,37 @@ All notable changes to PinSight are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **CNB-hosted CI.** The repository is mirrored on cnb.cool but its only CI was
+  `.github/workflows/`, which CNB never runs — so `check-status` on a CNB pull
+  request always came back empty. `.cnb.yml` now runs the same four checks
+  (`fmt`, `clippy -D warnings`, `test`, `release build`) on Linux **amd64 and
+  arm64** for `main` pushes and pull requests. GitHub keeps running its own
+  `ci.yml` / `release.yml`; the two are independent.
+- **The two repositories stay identical.** `tools/sync_mirror.py` mirrors code
+  both ways (whichever side is ahead wins, and a merge commit joins them when
+  both moved — never a force push) and mirrors GitHub's tags and Releases into
+  CNB: notes, `latest` flag and every asset, verified against GitHub's sha256.
+  CNB drives the GitHub -> CNB half with the `CNB_TOKEN` its pipeline already
+  has; `.github/workflows/sync-cnb.yml` drives the reverse with the workflow's
+  own `GITHUB_TOKEN`, so no credential is copied between the platforms.
+
+### Fixed
+
+- **Linux `clippy -D warnings` failed on warnings that only ever showed up
+  outside Windows.** GitHub's CI is `windows-latest`, so nothing had compiled
+  the Linux target with warnings denied: `build.rs` imported `PathBuf`/`Command`
+  for a `#[cfg(windows)]` block, and a dozen Windows-only helpers (`effects`,
+  `hdr`, `window_shadow`, `PinEvent::{Copy,CopyText,SaveAs,Play}`, `Gesture::decode`,
+  the pin viewport's `audio_path`, the capture stubs, the recorder's `cursor_*`
+  fields) looked dead on the other platforms. All gated with `cfg_attr`, no
+  behaviour changed.
+- **A failed GitHub `/releases/latest` call cleared CNB's `latest` badge.** When
+  the API call failed (rate limit) the mirror treated every Release as
+  non-latest and patched CNB to match; it now leaves `is_latest` alone and
+  retries on the next run.
+
 ## [0.1.4] - 2026-12-16
 
 ### Added
