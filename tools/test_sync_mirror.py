@@ -45,10 +45,18 @@ def commit(cwd: str, name: str, content: str, message: str) -> str:
     return head(cwd)
 
 
-def run(direction: str, work: str, cnb: str, gh: str, *extra: str) -> subprocess.CompletedProcess:
-    env = dict(os.environ, **IDENTITY)
+def run(direction: str, work: str, cnb: str, gh: str, *extra: str, token: str = "") -> subprocess.CompletedProcess:
+    """Run the mirror against local bare repos.
+
+    A dev box may well have GITHUB_SYNC_TOKEN / GH_TOKEN exported; drop both so
+    a test never depends on, or leaks, the real credential.
+    """
+    env = {k: v for k, v in os.environ.items() if k not in ("GITHUB_SYNC_TOKEN", "GH_TOKEN")}
+    env.update(IDENTITY)
     env["PINSIGHT_CNB_URL"] = cnb
     env["PINSIGHT_GITHUB_URL"] = gh
+    if token:
+        env["GITHUB_SYNC_TOKEN"] = token
     return subprocess.run(
         [sys.executable, SCRIPT, "--direction", direction, "--no-releases", *extra],
         cwd=work, capture_output=True, text=True, env=env,
@@ -180,8 +188,84 @@ def test_tags(root: str) -> None:
     check("left alone" in r.stdout or "already has" in r.stdout, f"and reported\n{r.stdout}")
 
 
+def test_both(root: str) -> None:
+    print("both: one run carries both sides' work across, in either order")
+    cnb, gh, work = setup(root)
+    other = os.path.join(root, "other")
+    git(root, "clone", "-q", gh, other)
+    git(other, "checkout", "-q", "main")
+
+    # GitHub moves...
+    theirs = commit(other, "from-gh.txt", "gh\n", "gh: file")
+    git(other, "push", "-q", "origin", "main")
+    # ...and so does CNB, on a different file.
+    ours = commit(work, "from-cnb.txt", "cnb\n", "cnb: file")
+    git(work, "push", "-q", "origin", "main")
+
+    r = run("both", work, cnb, gh)
+    check(r.returncode == 0, f"exit 0 (got {r.returncode})\n{r.stderr}")
+    merged = head(cnb, "refs/heads/main")
+    check(merged not in (ours, theirs), "CNB got a merge commit")
+    check(head(gh, "refs/heads/main") == merged, "and GitHub was pushed the same commit")
+    check(git(gh, "merge-base", "--is-ancestor", theirs, merged, check=False).returncode == 0, "GitHub keeps its own commit")
+    check(git(gh, "merge-base", "--is-ancestor", ours, merged, check=False).returncode == 0, "GitHub receives the CNB commit")
+
+    r = run("both", work, cnb, gh)
+    check(r.returncode == 0, f"re-run exits 0 (got {r.returncode})\n{r.stderr}")
+    check(head(cnb, "refs/heads/main") == merged and head(gh, "refs/heads/main") == merged,
+          f"second run changes nothing on either side\n{r.stdout}")
+
+    # GitHub-only commit, nothing new on CNB: the pull fast-forwards and the
+    # push half must recognise there is nothing left to send.
+    git(other, "fetch", "-q", "origin")
+    git(other, "reset", "-q", "--hard", "origin/main")
+    later = commit(other, "later.txt", "later\n", "gh: later")
+    git(other, "push", "-q", "origin", "main")
+    r = run("both", work, cnb, gh)
+    check(r.returncode == 0, f"exit 0 (got {r.returncode})\n{r.stderr}")
+    check(head(cnb, "refs/heads/main") == later, "CNB fast-forwarded to the GitHub commit")
+    check("already has" in r.stdout, f"push half reports nothing to send\n{r.stdout}")
+
+
+def test_pipeline_stages(root: str) -> None:
+    """The three commands `.cnb.yml` runs, in the order it runs them."""
+    print("sync job: pull -> Releases -> push, as three stages")
+    cnb, gh, work = setup(root)
+    other = os.path.join(root, "other")
+    git(root, "clone", "-q", gh, other)
+    git(other, "checkout", "-q", "main")
+    theirs = commit(other, "gh.txt", "gh\n", "gh: file")
+    git(other, "push", "-q", "origin", "main")
+    ours = commit(work, "cnb.txt", "cnb\n", "cnb: file")
+    git(work, "push", "-q", "origin", "main")
+
+    r = run("to-cnb", work, cnb, gh, "--no-releases")
+    check(r.returncode == 0, f"pull stage exit 0 (got {r.returncode})\n{r.stderr}")
+    r = run("to-cnb", work, cnb, gh, "--no-code")
+    check(r.returncode == 0, f"release stage exit 0 (got {r.returncode})\n{r.stderr}")
+    r = run("to-github", work, cnb, gh)
+    check(r.returncode == 0, f"push stage exit 0 (got {r.returncode})\n{r.stderr}")
+
+    merged = head(cnb, "refs/heads/main")
+    check(head(gh, "refs/heads/main") == merged, "both sides end up on the same commit")
+    check(git(gh, "merge-base", "--is-ancestor", theirs, merged, check=False).returncode == 0, "GitHub's commit survived")
+    check(git(gh, "merge-base", "--is-ancestor", ours, merged, check=False).returncode == 0, "CNB's commit arrived")
+
+
+def test_token_required(root: str) -> None:
+    print("to-github: a github.com push without a token fails with a usable message")
+    cnb, gh, work = setup(root)
+    # Point the GitHub URL at the real host so the script treats it as remote.
+    # Nothing is pushed: the token check runs first and exits before any fetch.
+    r = run("to-github", work, cnb, "https://github.com/yiqiui/PinSight.git")
+    check(r.returncode == 4, f"exits 4 (got {r.returncode})\n{r.stderr}")
+    check("GITHUB_SYNC_TOKEN" in r.stderr, f"names the variable to set\n{r.stderr}")
+    check("ghp_" not in r.stdout + r.stderr, "prints no credential")
+
+
 def main() -> int:
-    for fn in (test_fast_forward, test_merge, test_conflict, test_tags):
+    for fn in (test_fast_forward, test_merge, test_conflict, test_tags, test_both,
+               test_pipeline_stages, test_token_required):
         with tempfile.TemporaryDirectory(prefix="pinsight-sync-") as root:
             fn(root)
     print("\nall sync tests passed")
