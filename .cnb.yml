@@ -70,12 +70,16 @@
 # ------------------------------------------------------------ sync pieces
 
 # The GitHub half of the mirror needs GITHUB_SYNC_TOKEN: a fine-grained PAT for
-# github.com/yiqiui/PinSight with "Contents: read and write", kept in a secret
-# repository (密钥仓库) and imported by the stage that pushes - never committed
-# here. Until that file exists the push stage stops at its very first line with
-# `GetResourceAccess: not found`, while the pull half and the Release mirror
-# (CNB_TOKEN only) keep working. README, "Two repositories, one source", has
-# the file to create.
+# github.com/yiqiui/PinSight with "Contents: read and write" plus (because the
+# sync has to carry `.github/workflows/*` changes over) "Workflows: read and
+# write". It lives in a secret repository (密钥仓库) and is imported - never
+# committed here - by the two stages that talk to GitHub: the Release mirror
+# (an anonymous GitHub API call gets 60 requests an hour per runner IP and the
+# CNB runners share theirs, which is how CNB's Releases fell behind GitHub's)
+# and the push. Until that file exists those two stages stop at
+# `GetResourceAccess: not found` / `GITHUB_SYNC_TOKEN is empty`, while the CI
+# jobs and the GitHub -> CNB pull (CNB_TOKEN only) keep working. README, "Two
+# repositories, one source", has the file to create.
 .sync: &sync
   name: sync GitHub <-> CNB
   runner:
@@ -101,7 +105,13 @@
 
     # Runs before the GitHub push on purpose: the download is slow, and a
     # missing token on the next stage must not leave Releases behind.
+    # `imports` is here for the API quota, not the download: unauthenticated
+    # api.github.com is 60 calls an hour per IP, and once that ran out the
+    # stage still exited 0 while CNB's v0.1.4 assets quietly stopped matching
+    # GitHub's. With the token it is 5000 an hour, and a refusal is an error.
     - name: mirror GitHub Releases into CNB
+      imports:
+        - https://cnb.cool/yiqiui/pinsight-secrets/-/blob/main/github-sync.yml
       script: |
         set -e
         python3 tools/sync_mirror.py --direction to-cnb --no-code
