@@ -101,13 +101,6 @@ enum HistoryBucket {
     Older,
 }
 
-/// Bucket a capture by local calendar day, so a capture taken at 23:59 and one
-/// at 00:01 land under different headers instead of both reading "today".
-///
-/// `now` is passed in rather than read inside so the function stays pure and
-/// the tests can pin it; the buckets themselves are day counts, not calendar
-/// month names, because "this month" would put a capture from three days ago
-/// under a different header depending on the date it is looked at.
 /// Where the gallery's keyboard cursor lands after an arrow press.
 ///
 /// `focus` is the index of the tile the cursor was on (`None` = the user has
@@ -152,6 +145,13 @@ fn grid_focus(
     next.clamp(0, len as isize - 1) as usize
 }
 
+/// Bucket a capture by local calendar day, so a capture taken at 23:59 and one
+/// at 00:01 land under different headers instead of both reading "today".
+///
+/// `now` is passed in rather than read inside so the function stays pure and
+/// the tests can pin it; the buckets themselves are day counts, not calendar
+/// month names, because "this month" would put a capture from three days ago
+/// under a different header depending on the date it is looked at.
 fn history_bucket(modified: std::time::SystemTime, now: std::time::SystemTime) -> HistoryBucket {
     let Some(days) = local_days_between(modified, now) else {
         return HistoryBucket::Older;
