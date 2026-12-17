@@ -9,16 +9,18 @@
 #   2. Sync - both directions of the mirror, from here: pulls GitHub's main and
 #             tags, pushes CNB's main and tags back to GitHub with
 #             GITHUB_SYNC_TOKEN (imported below). A commit on either side
-#             reaches the other without anybody pushing twice, and nothing has
-#             to run on GitHub's side.
+#             reaches the other without anybody pushing twice. A CNB push
+#             triggers it directly; a GitHub push calls the OPENAPI (see the
+#             sync job in .github/workflows/ci.yml) to fire api_trigger_sync.
 #
 # Only source + tags cross over. Releases and the six platform packages stay
 # exactly where release.yml builds them (GitHub) - the mirror does not copy
 # binaries, and CNB has no upload path that competes.
 #
-# Cost note: every push runs two CI pipelines. Both are capped at 4 CPUs, and
-# the periodic sync runs on 1 CPU and does a fetch-and-compare that costs
-# almost nothing when the two repos already match.
+# Cost note: every push runs two CI pipelines, both capped at 4 CPUs. Sync runs
+# on 1 CPU and is a fetch-and-compare that costs almost nothing when the two
+# repos already match. Nothing here polls: both triggers are the commit itself
+# (CNB push below, GitHub push via api_trigger_sync).
 
 # ---------------------------------------------------------------- CI pieces
 
@@ -81,6 +83,13 @@
 # stops at `GetResourceAccess: not found` / `GITHUB_SYNC_TOKEN is empty`, while
 # the CI jobs and the GitHub -> CNB pull (CNB_TOKEN only) keep working. README,
 # "Two repositories, one source", has the file to create.
+# A push on CNB triggers this from the `push` block below; a push on GitHub
+# triggers it through the OPENAPI (`notify-cnb` in .github/workflows/ci.yml ->
+# event `api_trigger_sync`), which needs CNB_TRIGGER_TOKEN in that repo's
+# Actions secrets (CNB 个人访问令牌, repo-cnb-trigger:rw). There is no timer: if
+# the nudge never arrives (token missing, GitHub Actions down) the two repos
+# stay apart until the next push or the "双向同步" button, and the nudge job
+# says so with a warning.
 .sync: &sync
   name: sync GitHub <-> CNB
   runner:
@@ -127,8 +136,12 @@ main:
     - <<: *ci
     - <<: *ci-arm64
 
-  # Picks up whatever arrived on GitHub since the last run - a commit or a tag.
-  "crontab: */15 * * * *":
+  # A commit on GitHub reaches CNB here - no timer anywhere: ci.yml's
+  # `notify-cnb` job calls the OPENAPI (`POST /build/start`, event
+  # `api_trigger_sync`) at the moment the push lands, and that runs this same
+  # sync job. A commit on CNB needs no nudge at all: the `push` block above
+  # already carries `*sync`.
+  "api_trigger_sync":
     - <<: *sync
 
   # Manual button: .cnb/web_trigger.yml -> "双向同步".
