@@ -955,6 +955,12 @@ CI 和 Release 工作流，什么都不跑。
    allow_branches: main                 # 只允许 main 分支读
    ```
 
+   保持扁平、**每个 key 只写一次**。平台会在推 GitHub 那个 stage 的脚本开始前
+   解析这个文件，重复的 key（多半是复制粘贴把 `allow_slugs:` 写了两遍）会让这个
+   stage 直接报 `Failed to parse file: github-sync.yml / duplicated mapping key
+   (4:1)`，日志里看不到任何同步内容。这条报错说的是密钥文件，不是流水线：改好
+   文件就行，不需要改代码，下一次推送照常同步。
+
 3. 没别的了。`.cnb.yml` 只在推 GitHub 的那一个 stage 里 `imports` 这个文件，令
    牌只会出现在需要它的那个任务的环境变量里。文件或令牌缺失时，这个 stage 会立
    刻失败并报 `GetResourceAccess: not found` 或 `GITHUB_SYNC_TOKEN is empty`；

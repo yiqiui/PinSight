@@ -142,6 +142,13 @@
     # have just created - which is how a commit that only existed on GitHub ends
     # up there together with the CNB work in a single push. Last stage: it is
     # the only one that can stop on a missing secret, and nothing waits on it.
+    #
+    # If this stage dies BEFORE its script runs, with
+    #   Failed to parse file: github-sync.yml / duplicated mapping key (n:m)
+    # the secret file is at fault, not this pipeline: it is parsed by the
+    # platform before the job starts. Open the secret repository ->
+    # github-sync.yml and keep one `GITHUB_SYNC_TOKEN` / `allow_slugs` /
+    # `allow_branches` each.
     - name: push CNB main and tags to GitHub
       imports:
         - https://cnb.cool/yiqiui/pinsight-secrets/-/blob/main/github-sync.yml

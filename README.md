@@ -915,6 +915,13 @@ GitHub's side runs nothing but its own CI and Release workflows.
    allow_branches: main                 # and only from main
    ```
 
+   Keep it flat and **one key each**. The platform parses this file before the
+   push stage's script starts, and a duplicate key (`allow_slugs:` written
+   twice — usually a paste) fails the stage with
+   `Failed to parse file: github-sync.yml / duplicated mapping key (4:1)` and
+   no sign of what was being synced. That error is the secret file, not the
+   pipeline: fix the file, no code change, and the next push syncs normally.
+
 3. Nothing else. `.cnb.yml` imports that file in the one stage that pushes to
    GitHub, so the token is only in the environment of the job that needs it. If
    the file or the token is missing, that stage fails immediately with
