@@ -561,7 +561,13 @@ pub struct AiPrefs {
     /// Master switch. When off the AI action stays visible but dimmed, with the
     /// reason on hover (same contract as OCR / Translate / Upload).
     pub enabled: bool,
-    /// Base URL of the OpenAI-compatible API, e.g. `https://api.openai.com/v1`.
+    /// Which wire protocol the endpoint speaks: `openai` (the default and the
+    /// fallback — OpenAI, DeepSeek, Grok, Qwen-VL, GLM, Ollama…), `anthropic`
+    /// (Claude Messages API) or `google` (Gemini generateContent). A string so
+    /// an unknown value on disk degrades to `openai` instead of failing the
+    /// whole config parse.
+    pub provider: String,
+    /// Base URL of the API, e.g. `https://api.openai.com/v1`.
     pub base_url: String,
     /// Bearer token. May be empty for a loopback endpoint (Ollama, LM Studio).
     pub api_key: String,
@@ -585,6 +591,22 @@ pub struct AiPrefs {
 pub const DEFAULT_AI_PROMPT: &str = "Describe what this screenshot shows in one short sentence, then list up to 3 key points worth acting on.";
 
 impl AiPrefs {
+    /// The wire protocol this configuration speaks. Explicit beats guessed:
+    /// a user who picked "Anthropic Claude" in the dropdown keeps it even if
+    /// the URL looks like something else, while a hand-edited URL with no
+    /// dropdown choice (still `openai`, or a fresh config) is guessed from the
+    /// host so a pasted Claude key still works.
+    pub fn protocol(&self) -> crate::ai::Provider {
+        let stored = crate::ai::Provider::parse(&self.provider);
+        if stored == crate::ai::Provider::OpenAi {
+            let guessed = crate::ai::Provider::guess(&self.base_url);
+            if guessed != crate::ai::Provider::OpenAi {
+                return guessed;
+            }
+        }
+        stored
+    }
+
     /// The prompt actually sent (the configured one, or the built-in default).
     pub fn effective_prompt(&self) -> &str {
         if self.prompt.trim().is_empty() {
@@ -621,6 +643,7 @@ impl Default for AiPrefs {
     fn default() -> Self {
         Self {
             enabled: false,
+            provider: "openai".into(),
             base_url: "https://api.openai.com/v1".into(),
             api_key: String::new(),
             model: "gpt-4o-mini".into(),
@@ -998,6 +1021,16 @@ pub struct Hotkeys {
     /// Snap the UI control under the cursor (smart / control-level capture).
     #[serde(default = "default_capture_control_hotkey")]
     pub capture_control: String,
+    /// Ask the vision model about the last capture (AI-era counterpart of
+    /// `save_last`). Empty = unbound, so an old config keeps whatever it had.
+    #[serde(default = "default_ai_last_hotkey")]
+    pub ai_last: String,
+}
+
+/// Default shortcut for "ask the model about the last capture". F7 is free on
+/// all three platforms and is not taken by any other PinSight binding.
+fn default_ai_last_hotkey() -> String {
+    "Ctrl+Shift+I".into()
 }
 
 fn default_pick_color_hotkey() -> String {
@@ -1039,6 +1072,7 @@ impl Hotkeys {
             Action::RepeatCapture => &self.repeat_capture,
             Action::PickColor => &self.pick_color,
             Action::CaptureControl => &self.capture_control,
+            Action::AiLast => &self.ai_last,
             // Group hotkeys live on the groups, not here; the status readout
             // never needs their text.
             Action::ToggleGroup(_) => "",
@@ -1046,7 +1080,7 @@ impl Hotkeys {
     }
 
     /// Every binding in settings-row order, for conflict checks.
-    pub fn all(&self) -> [&str; 10] {
+    pub fn all(&self) -> [&str; 11] {
         [
             &self.capture_area,
             &self.capture_full,
@@ -1058,6 +1092,7 @@ impl Hotkeys {
             &self.repeat_capture,
             &self.pick_color,
             &self.capture_control,
+            &self.ai_last,
         ]
     }
 }
@@ -1210,6 +1245,7 @@ impl Default for Hotkeys {
             repeat_capture: default_repeat_capture_hotkey(),
             pick_color: default_pick_color_hotkey(),
             capture_control: default_capture_control_hotkey(),
+            ai_last: default_ai_last_hotkey(),
         }
     }
 }
@@ -1853,6 +1889,78 @@ mod tests {
     }
 
     #[test]
+    fn the_ai_last_hotkey_is_bound_and_does_not_collide_with_the_others() {
+        // The AI-era counterpart of `save_last`. It must be bound by default
+        // (an unbound shortcut would never fire) and must not share a
+        // combination with any other global hotkey — a collision means one of
+        // the two silently stops working.
+        let hk = Hotkeys::default();
+        assert_eq!(hk.ai_last, "Ctrl+Shift+I");
+        let all = hk.all();
+        for (i, a) in all.iter().enumerate() {
+            assert!(!a.trim().is_empty(), "binding {i} is empty");
+            for (j, b) in all.iter().enumerate() {
+                if i != j {
+                    assert!(!a.eq_ignore_ascii_case(b), "{a} is bound twice");
+                }
+            }
+        }
+        // A config predating the key loads with the default, not an empty one.
+        let legacy: Config =
+            serde_json::from_str(r#"{"hotkeys": {"capture_area": "Ctrl+Shift+A"}}"#).unwrap();
+        assert_eq!(legacy.hotkeys.ai_last, "Ctrl+Shift+I");
+    }
+
+    #[test]
+    fn ai_protocol_is_explicit_or_guessed_from_the_url() {
+        // The dropdown choice wins: an Anthropic row always speaks Messages API.
+        let claude = AiPrefs {
+            provider: "anthropic".into(),
+            base_url: "https://api.anthropic.com/v1".into(),
+            ..AiPrefs::default()
+        };
+        assert_eq!(claude.protocol(), crate::ai::Provider::Anthropic);
+        let gemini = AiPrefs {
+            provider: "google".into(),
+            base_url: "https://generativelanguage.googleapis.com/v1beta".into(),
+            ..AiPrefs::default()
+        };
+        assert_eq!(gemini.protocol(), crate::ai::Provider::Google);
+        // Still "openai" on disk (an old config, or someone pasted a Claude URL
+        // without touching the dropdown): the host gives the protocol away.
+        let guessed = AiPrefs {
+            provider: "openai".into(),
+            base_url: "https://api.anthropic.com/v1".into(),
+            ..AiPrefs::default()
+        };
+        assert_eq!(guessed.protocol(), crate::ai::Provider::Anthropic);
+        // Everything else stays on the OpenAI-compatible protocol.
+        let deepseek = AiPrefs {
+            provider: "openai".into(),
+            base_url: "https://api.deepseek.com/v1".into(),
+            ..AiPrefs::default()
+        };
+        assert_eq!(deepseek.protocol(), crate::ai::Provider::OpenAi);
+        // A typo in the config file degrades instead of failing to parse.
+        let typo = AiPrefs {
+            provider: "claud".into(),
+            ..AiPrefs::default()
+        };
+        assert_eq!(typo.protocol(), crate::ai::Provider::OpenAi);
+    }
+
+    #[test]
+    fn config_without_ai_provider_still_loads() {
+        // A config written before the multi-provider support has no
+        // `provider` key: serde-default fills it in.
+        let legacy = r#"{"ai": {"enabled": true, "base_url": "https://api.openai.com/v1", "api_key": "sk-x", "model": "gpt-4o-mini"}}"#;
+        let cfg: Config = serde_json::from_str(legacy).unwrap();
+        assert!(cfg.ai.enabled);
+        assert_eq!(cfg.ai.provider, "openai");
+        assert!(cfg.ai.is_configured());
+    }
+
+    #[test]
     fn ai_prompt_falls_back_to_the_builtin_default() {
         let prefs = AiPrefs::default();
         assert_eq!(prefs.effective_prompt(), DEFAULT_AI_PROMPT);
@@ -1887,6 +1995,7 @@ mod tests {
         let cfg = Config {
             ai: AiPrefs {
                 enabled: true,
+                provider: "openai".into(),
                 base_url: "http://127.0.0.1:11434/v1".into(),
                 api_key: String::new(),
                 model: "llava".into(),

@@ -64,8 +64,18 @@ OTHER COMMANDS:
     pinsight ai <image>                     analyse an image with the vision model
                                             configured in Settings → AI
     pinsight mcp-http [--port N] [--ocr]    serve the MCP tools over loopback HTTP
+    pinsight healthcheck [--port N]         probe that HTTP endpoint (exit 0 = ok)
     pinsight update-check [--download]      check GitHub Releases for a build
                                             matching this machine
+
+FLAGS:
+    --mcp               serve the MCP tools over stdio, headless: no window, no
+                        event loop, no display server (what an MCP client
+                        launches in its `command`/`args`)
+    --mcp --with-gui    the window *and* the stdio server in one process, so the
+                        window-backed tools (capture, pins, status) work over
+                        stdio
+    -V, --version       print the version
 ";
 
 /// Returns true when the arguments asked for the CLI and it ran.
@@ -79,12 +89,85 @@ pub fn maybe_run(args: &[String]) -> Option<Result<()>> {
         "gif" => Some(run_gif(rest)),
         "voice" => Some(run_voice(rest)),
         "update-check" | "update" => Some(run_update_check(rest)),
+        "healthcheck" => Some(run_healthcheck(rest)),
         "help" if args.len() == 1 => {
             print!("{USAGE}");
             Some(Ok(()))
         }
         _ => None,
     }
+}
+
+/// `pinsight healthcheck [--port N]` — probe the MCP HTTP endpoint.
+///
+/// The Docker image uses it as its `HEALTHCHECK`: a container that is running
+/// but whose listener died should not report healthy. Exits 0 when `GET
+/// /health` answers with the server name, 1 otherwise (and prints the URL it
+/// tried, so a failed check says which port it looked at).
+fn run_healthcheck(args: &[String]) -> Result<()> {
+    const USAGE: &str = "\
+pinsight healthcheck — probe the loopback MCP HTTP endpoint
+
+USAGE:
+    pinsight healthcheck [--port N] [--url URL]
+
+EXITS:
+    0  the endpoint answered as PinSight
+    1  no answer, or the wrong service
+";
+    let cfg = crate::config::Config::load_or_warn();
+    let mut port = cfg.mcp_http_port;
+    let mut url: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--port" => {
+                i += 1;
+                let v = args
+                    .get(i)
+                    .ok_or_else(|| anyhow!("--port needs a number"))?;
+                port = v.parse().context("--port expects a number 1-65535")?;
+            }
+            "--url" => {
+                i += 1;
+                url = Some(
+                    args.get(i)
+                        .ok_or_else(|| anyhow!("--url needs a value"))?
+                        .clone(),
+                );
+            }
+            "-h" | "--help" => {
+                print!("{USAGE}");
+                return Ok(());
+            }
+            other => {
+                return Err(anyhow!(
+                    "unknown argument `{other}` (try `pinsight healthcheck --help`)"
+                ));
+            }
+        }
+        i += 1;
+    }
+    let endpoint = url.unwrap_or_else(|| format!("http://127.0.0.1:{port}/health"));
+    let client = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(5))
+        .build()
+        .context("could not build the HTTP client")?;
+    let text = client
+        .get(&endpoint)
+        .send()
+        .map_err(|e| anyhow!("{endpoint} did not answer: {e}"))?
+        .text()
+        .unwrap_or_default();
+    // The body names the service, so a different program on the port is not
+    // mistaken for a healthy PinSight.
+    let parsed: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|e| anyhow!("{endpoint} answered with non-JSON: {e}"))?;
+    if parsed.get("server").and_then(|v| v.as_str()) != Some("pinsight") {
+        return Err(anyhow!("{endpoint} answered, but it is not PinSight"));
+    }
+    println!("{endpoint} ok");
+    Ok(())
 }
 
 /// `pinsight update-check [--download]` — run the same GitHub release check the
@@ -136,7 +219,7 @@ fn run_update_check(args: &[String]) -> Result<()> {
 /// The upper bound is 24 h, well past any sane "wait before capture" use.
 fn parse_delay(value: &str) -> Result<f32> {
     let seconds: f32 = value.parse().context("--delay expects a number")?;
-    if !seconds.is_finite() || seconds < 0.0 || seconds > 86_400.0 {
+    if !seconds.is_finite() || !(0.0..=86_400.0).contains(&seconds) {
         return Err(anyhow!(
             "--delay must be a finite number of seconds between 0 and 86400 (got `{value}`)"
         ));
@@ -758,20 +841,40 @@ USAGE:
 OPTIONS:
     --prompt <TEXT>   question or instruction (default: the configured prompt)
     --model <ID>      override the configured model
+    --provider <P>    override the protocol: openai | anthropic | google
     --no-ocr          do not attach the locally recognised text
     --json            print a JSON object instead of plain text
     -h, --help        show this help
 
-The endpoint, key and image size come from config.json (Settings → AI).
+The endpoint, key, protocol and image size come from config.json (Settings → AI).
+The protocol is also guessed from the base URL when the config still says
+`openai`: a Claude or Gemini URL is routed to its own API.
 ";
     let mut image: Option<PathBuf> = None;
     let mut prompt: Option<String> = None;
     let mut model: Option<String> = None;
+    let mut provider_override: Option<crate::ai::Provider> = None;
     let mut include_ocr = true;
     let mut json_out = false;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
+            "--provider" => {
+                i += 1;
+                let raw = args
+                    .get(i)
+                    .ok_or_else(|| anyhow!("--provider needs a value (openai|anthropic|google)"))?;
+                let lower = raw.trim().to_ascii_lowercase();
+                if !matches!(
+                    lower.as_str(),
+                    "openai" | "anthropic" | "claude" | "google" | "gemini"
+                ) {
+                    return Err(anyhow!(
+                        "unknown provider `{raw}` (expected openai | anthropic | google)"
+                    ));
+                }
+                provider_override = Some(crate::ai::Provider::parse(&lower));
+            }
             "--prompt" | "-p" => {
                 i += 1;
                 prompt = Some(
@@ -831,6 +934,7 @@ The endpoint, key and image size come from config.json (Settings → AI).
     };
     let effective_model = model.unwrap_or_else(|| prefs.model.clone());
     let effective_prompt = prompt.unwrap_or_else(|| prefs.effective_prompt().to_string());
+    let provider = provider_override.unwrap_or_else(|| prefs.protocol());
     let req = crate::ai::AiRequest {
         base_url: &prefs.base_url,
         api_key: &prefs.api_key,
@@ -841,12 +945,18 @@ The endpoint, key and image size come from config.json (Settings → AI).
         max_side: prefs.max_side,
         ocr_text: ocr_text.as_deref(),
         proxy: proxy.as_deref(),
+        provider,
     };
     let answer = crate::ai::analyze(&img, &req).map_err(|e| anyhow!("{e}"))?;
     if json_out {
         println!(
             "{}",
-            serde_json::json!({"answer": answer, "model": effective_model, "prompt": effective_prompt})
+            serde_json::json!({
+                "answer": answer,
+                "model": effective_model,
+                "prompt": effective_prompt,
+                "provider": provider.key()
+            })
         );
     } else {
         println!("{answer}");

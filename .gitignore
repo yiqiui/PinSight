@@ -58,6 +58,8 @@ Thumbs.db
 # Runs in CI (`.cnb.yml`), not a one-off probe.
 !/tools/sync_mirror.py
 !/tools/test_sync_mirror.py
+# The process-level smoke test both CI pipelines run.
+!/tools/smoke_test.py
 
 # One-off probe scripts; only the packaging script ships.
 /scripts/*

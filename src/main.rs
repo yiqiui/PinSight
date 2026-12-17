@@ -101,6 +101,12 @@ fn main() -> eframe::Result {
     }
 
     let mcp_mode = args.iter().any(|a| a == "--mcp");
+    // `--mcp` on its own is the stdio server an MCP client launches: it must
+    // answer with no display server, no event loop and no window, or a client
+    // on a headless box (CI, a server, an ssh session) hangs on `initialize`.
+    // `--mcp --with-gui` keeps the old behaviour: the window plus the stdio
+    // server, so capture/pin tools work over stdio from the GUI process.
+    let mcp_with_gui = mcp_mode && args.iter().any(|a| a == "--with-gui");
 
     // `pinsight shot …` runs headless (scrot/maim style) and never touches the
     // GUI, the tray or the single-instance slot.
@@ -109,6 +115,14 @@ fn main() -> eframe::Result {
             eprintln!("pinsight: {err:#}");
             std::process::exit(1);
         }
+        return Ok(());
+    }
+
+    if mcp_mode && !mcp_with_gui {
+        let cfg = config::Config::load_or_warn();
+        let save_dir = cfg.save_dir.clone();
+        let requests = mcp::new_counter();
+        mcp::serve_stdio_headless(save_dir, requests);
         return Ok(());
     }
 

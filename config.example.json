@@ -9,7 +9,8 @@
     "toggle_pins": "Ctrl+Shift+H",
     "repeat_capture": "Ctrl+Shift+P",
     "pick_color": "Ctrl+Shift+K",
-    "capture_control": "Ctrl+Shift+J"
+    "capture_control": "Ctrl+Shift+J",
+    "ai_last": "Ctrl+Shift+I"
   },
   "save_dir": "C:\\Users\\you\\Pictures\\PinSight",
   "name_template": "PinSight_$yyyy-MM-dd_HH-mm-ss$",
@@ -46,6 +47,7 @@
   "mcp_http_port": 8712,
   "ai": {
     "enabled": false,
+    "provider": "openai",
     "base_url": "https://api.openai.com/v1",
     "api_key": "",
     "model": "gpt-4o-mini",

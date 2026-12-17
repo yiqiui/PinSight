@@ -38,6 +38,14 @@ jobs:
       - name: Build release
         run: cargo build --release
 
+      # The process-level smoke test: MCP stdio + HTTP, the three AI wire
+      # protocols against a local mock endpoint, the CLI and the healthcheck.
+      # It runs headless on purpose — no window, no display server.
+      - name: Smoke test
+        # `--release`: Windows only builds the release profile, so there is no
+        # target/debug/pinsight to pick up.
+        run: python tools/smoke_test.py --release
+
   # Ask the CNB pipeline to pull this commit right now.
   #
   # CNB is the only side that can drive the mirror (it holds GITHUB_SYNC_TOKEN),
