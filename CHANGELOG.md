@@ -150,6 +150,9 @@ All notable changes to PinSight are documented here. The format follows
 
 ### Fixed
 
+- **Windows smoke test found no release binary.** 	ools/smoke_test.py looked
+  for 	arget/release/pinsight, but Windows builds produce pinsight.exe, so
+  the CI smoke step failed after a successful build.
 - **Sync pushes that touch a workflow file were rejected.** GitHub refuses a PAT
   push containing `.github/workflows/*` unless the token carries the `workflow`
   scope, which the setup steps did not mention:

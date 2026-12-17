@@ -610,23 +610,25 @@ def check_cli(binary: str, tmp: str) -> None:
 def main() -> int:
     global IMAGE
     ap = argparse.ArgumentParser()
-    ap.add_argument("--release", action="store_true", help="use target/release/pinsight")
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--release", action="store_true", help="use target/release/pinsight(.exe)")
     ap.add_argument("--binary", default=None)
     args = ap.parse_args()
     profile = "release" if args.release else "debug"
-    binary = args.binary or os.path.join(ROOT, "target", profile, "pinsight")
+    name = "pinsight.exe" if os.name == "nt" else "pinsight"
+    binary = args.binary or os.path.join(ROOT, "target", profile, name)
     if not args.binary and not os.path.exists(binary):
         # CI builds only `cargo build --release`, and may point CARGO_TARGET_DIR
-        # somewhere else entirely — so when there is no debug binary, look for
+        # somewhere else entirely - so when there is no debug binary, look for
         # the release one before giving up.
         alt = os.environ.get("CARGO_TARGET_DIR")
-        alt = os.path.join(alt, profile, "pinsight") if alt else None
-        for cand in (alt, os.path.join(ROOT, "target", "release", "pinsight")):
+        alt = os.path.join(alt, profile, name) if alt else None
+        for cand in (alt, os.path.join(ROOT, "target", "release", name)):
             if cand and os.path.exists(cand):
                 binary = cand
                 break
     if not os.path.exists(binary):
-        print(f"no binary at {binary} — run `cargo build` first", file=sys.stderr)
+        print(f"no binary at {binary} - run `cargo build` first", file=sys.stderr)
         return 2
     print(f"binary: {binary}")
 
