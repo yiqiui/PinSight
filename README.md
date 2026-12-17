@@ -776,17 +776,18 @@ The finer threading model and coordinate conventions live in [docs/ARCHITECTURE.
 PinSight is hosted twice — [cnb.cool/yiqiui/PinSight](https://cnb.cool/yiqiui/PinSight)
 and [github.com/yiqiui/PinSight](https://github.com/yiqiui/PinSight) — and the two are
 kept identical: same `main`, same tags. Push to either one and the other
-catches up within 15 minutes; nothing has to be pushed twice. Releases are not
-mirrored — see below.
+follows in a minute or two — the push itself triggers the sync; nothing has to
+be pushed twice. Releases are not mirrored — see below.
 
 Each CI runs on its own host and neither waits for the other:
 
 | Where | Pipeline | What runs |
 | --- | --- | --- |
 | GitHub | `.github/workflows/ci.yml` | `windows-latest`: fmt, clippy, test, release build |
+| GitHub | `.github/workflows/ci.yml` (`notify-cnb` job) | after a push, calls the OPENAPI so CNB syncs at once |
 | GitHub | `.github/workflows/release.yml` | six platform packages -> the GitHub Release |
 | CNB | `.cnb.yml` (`main` push / PR) | Linux **amd64 + arm64**: fmt, clippy `-D warnings`, test, release build |
-| CNB | `.cnb.yml` (`crontab`, every 15 min) | syncs code both ways |
+| CNB | `.cnb.yml` (`push` / `api_trigger_sync`) | syncs code both ways |
 
 Both directions of the mirror run in the CNB pipeline, driven by
 `tools/sync_mirror.py` (`--direction both` does the whole thing in one go):
@@ -827,8 +828,21 @@ GitHub's side runs nothing but its own CI and Release workflows.
    `GetResourceAccess: not found` or `GITHUB_SYNC_TOKEN is empty`; the CI jobs
    and the GitHub -> CNB pull keep working.
 
-Nothing to do manually after a push. If you need it *now*, press "双向同步"
-on the branch page on CNB (`.cnb/web_trigger.yml`).
+Nothing to do manually after a push, and **nothing runs on a timer** — both
+directions fire on the commit itself:
+
+- **Push to CNB** → `.cnb.yml`'s `main.push` carries the sync job directly.
+- **Push to GitHub** → `ci.yml`'s `notify-cnb` job calls the CNB OPENAPI
+  (`POST /yiqiui/PinSight/-/build/start`, event `api_trigger_sync`) as the push
+  lands, and `.cnb.yml` runs the same sync job for that event. This half needs
+  a second secret, `CNB_TRIGGER_TOKEN` (CNB 个人访问令牌, permission
+  `repo-cnb-trigger:rw`), in the GitHub repo's Actions secrets. Since there is
+  no cron behind it, a missing token or a refused trigger fails the
+  `notify-cnb` job loudly instead of being ignored.
+
+Pressing "双向同步" on the CNB branch page (`.cnb/web_trigger.yml`) runs the same
+sync by hand, for the case where a push happened while one of the two sides was
+unreachable.
 
 ---
 
