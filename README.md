@@ -787,7 +787,7 @@ Each CI runs on its own host and neither waits for the other:
 | GitHub | `.github/workflows/ci.yml` (`notify-cnb` job) | after a push, calls the OPENAPI so CNB syncs at once |
 | GitHub | `.github/workflows/release.yml` | six platform packages -> the GitHub Release |
 | CNB | `.cnb.yml` (`main` push / PR) | Linux **amd64 + arm64**: fmt, clippy `-D warnings`, test, release build |
-| CNB | `.cnb.yml` (`api_trigger_sync`, hourly `crontab`) | syncs code both ways |
+| CNB | `.cnb.yml` (`push` / `api_trigger_sync`) | syncs code both ways |
 
 Both directions of the mirror run in the CNB pipeline, driven by
 `tools/sync_mirror.py` (`--direction both` does the whole thing in one go):
@@ -828,15 +828,21 @@ GitHub's side runs nothing but its own CI and Release workflows.
    `GetResourceAccess: not found` or `GITHUB_SYNC_TOKEN is empty`; the CI jobs
    and the GitHub -> CNB pull keep working.
 
-Nothing to do manually after a push. **How the sync gets triggered:** a push to
-CNB fires `.cnb.yml`'s own `push` sync job; a push to GitHub lands in
-`ci.yml`'s `notify-cnb` job, which calls the CNB OPENAPI
-(`POST /yiqiui/PinSight/-/build/start`, event `api_trigger_sync`) so the same
-sync job runs within seconds. GitHub's half needs a second secret,
-`CNB_TRIGGER_TOKEN` (CNB 个人访问令牌, permission `repo-cnb-trigger:rw`) — set it
-in the GitHub repo's Actions secrets; without it the nudge is skipped with a
-warning and the hourly cron picks the commit up instead. Pressing "双向同步" on
-the branch page (`.cnb/web_trigger.yml`) still works whenever you want it now.
+Nothing to do manually after a push, and **nothing runs on a timer** — both
+directions fire on the commit itself:
+
+- **Push to CNB** → `.cnb.yml`'s `main.push` carries the sync job directly.
+- **Push to GitHub** → `ci.yml`'s `notify-cnb` job calls the CNB OPENAPI
+  (`POST /yiqiui/PinSight/-/build/start`, event `api_trigger_sync`) as the push
+  lands, and `.cnb.yml` runs the same sync job for that event. This half needs
+  a second secret, `CNB_TRIGGER_TOKEN` (CNB 个人访问令牌, permission
+  `repo-cnb-trigger:rw`), in the GitHub repo's Actions secrets. Since there is
+  no cron behind it, a missing token or a refused trigger fails the
+  `notify-cnb` job loudly instead of being ignored.
+
+Pressing "双向同步" on the CNB branch page (`.cnb/web_trigger.yml`) runs the same
+sync by hand, for the case where a push happened while one of the two sides was
+unreachable.
 
 ---
 

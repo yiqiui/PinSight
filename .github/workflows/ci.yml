@@ -41,16 +41,16 @@ jobs:
   # Ask the CNB pipeline to pull this commit right now.
   #
   # CNB is the only side that can drive the mirror (it holds GITHUB_SYNC_TOKEN),
-  # and it only runs when CNB gets an event. A GitHub push is that event, so
-  # the push tells CNB about itself instead of CNB polling for it. Without this
-  # nudge the two repos drift until CNB's hourly cron catches up.
-  # Never fails CI: the cron is the safety net, so a nudge that does not get
-  # through only emits a warning.
+  # and it only runs when CNB gets an event. A GitHub push is that event, so the
+  # push tells CNB about itself: this job calls the OPENAPI
+  # (POST /yiqiui/PinSight/-/build/start, event `api_trigger_sync`) and .cnb.yml
+  # runs its sync job for that event. There is no timer behind it, so a nudge
+  # that does not get through leaves CNB behind - which is why a failure here
+  # turns the run red instead of hiding behind a warning.
   notify-cnb:
     name: Nudge CNB sync
     runs-on: ubuntu-latest
-    # No `needs`: this is a nudge, not a gate. It runs alongside the Windows
-    # build and stays green even when the trigger fails.
+    # No `needs`: it runs alongside the Windows build, not after it.
     if: github.event_name == 'push'
     timeout-minutes: 5
     steps:
@@ -61,11 +61,12 @@ jobs:
         run: |
           set -u
           if [ -z "${CNB_TRIGGER_TOKEN}" ]; then
-            echo "::warning::CNB_TRIGGER_TOKEN is not set - skipping the immediate sync,"
-            echo "::warning::CNB will pick this commit up on its hourly cron instead."
-            exit 0
+            echo "::error::CNB_TRIGGER_TOKEN is not set, so this commit will not reach CNB."
+            echo "::error::Add a CNB 个人访问令牌 (repo-cnb-trigger:rw) as the CNB_TRIGGER_TOKEN Actions secret."
+            exit 1
           fi
-          code=$(curl -sS -o /tmp/out -w '%{http_code}' -X POST \
+          # --retry: a transient network blip must not silently drop the sync.
+          code=$(curl -sS --retry 3 --retry-delay 5 --max-time 60 -o /tmp/out -w '%{http_code}' -X POST \
             "https://api.cnb.cool/yiqiui/PinSight/-/build/start" \
             -H "Authorization: Bearer ${CNB_TRIGGER_TOKEN}" \
             -H 'Content-Type: application/json' \
@@ -80,6 +81,6 @@ jobs:
           )")
           cat /tmp/out; echo
           if [ "${code}" != "200" ] && [ "${code}" != "201" ]; then
-            echo "::warning::CNB refused the trigger (HTTP ${code}); the hourly cron will still sync."
-            exit 0
+            echo "::error::CNB refused the trigger (HTTP ${code}) - CNB did not get this commit."
+            exit 1
           fi

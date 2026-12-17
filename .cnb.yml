@@ -19,8 +19,8 @@
 #
 # Cost note: every push runs two CI pipelines, both capped at 4 CPUs. Sync runs
 # on 1 CPU and is a fetch-and-compare that costs almost nothing when the two
-# repos already match. It is triggered by the push itself (CNB push above,
-# GitHub push via api_trigger_sync below) - the hourly cron is a fallback.
+# repos already match. Nothing here polls: both triggers are the commit itself
+# (CNB push below, GitHub push via api_trigger_sync).
 
 # ---------------------------------------------------------------- CI pieces
 
@@ -83,6 +83,13 @@
 # stops at `GetResourceAccess: not found` / `GITHUB_SYNC_TOKEN is empty`, while
 # the CI jobs and the GitHub -> CNB pull (CNB_TOKEN only) keep working. README,
 # "Two repositories, one source", has the file to create.
+# A push on CNB triggers this from the `push` block below; a push on GitHub
+# triggers it through the OPENAPI (`notify-cnb` in .github/workflows/ci.yml ->
+# event `api_trigger_sync`), which needs CNB_TRIGGER_TOKEN in that repo's
+# Actions secrets (CNB 个人访问令牌, repo-cnb-trigger:rw). There is no timer: if
+# the nudge never arrives (token missing, GitHub Actions down) the two repos
+# stay apart until the next push or the "双向同步" button, and the nudge job
+# says so with a warning.
 .sync: &sync
   name: sync GitHub <-> CNB
   runner:
@@ -129,15 +136,12 @@ main:
     - <<: *ci
     - <<: *ci-arm64
 
-  # GitHub's own commits reach CNB here, not on a timer: the sync job at the
-  # bottom of .github/workflows/ci.yml calls the OPENAPI to fire this event as
-  # soon as a push lands on GitHub. The cron below is only a safety net for the
-  # runs that call never made (it can fail, or a tag can be pushed by hand) -
-  # once an hour, not every 15 minutes.
+  # A commit on GitHub reaches CNB here - no timer anywhere: ci.yml's
+  # `notify-cnb` job calls the OPENAPI (`POST /build/start`, event
+  # `api_trigger_sync`) at the moment the push lands, and that runs this same
+  # sync job. A commit on CNB needs no nudge at all: the `push` block above
+  # already carries `*sync`.
   "api_trigger_sync":
-    - <<: *sync
-
-  "crontab: 17 * * * *":
     - <<: *sync
 
   # Manual button: .cnb/web_trigger.yml -> "双向同步".
