@@ -8,6 +8,45 @@ All notable changes to PinSight are documented here. The format follows
 
 ### Added
 
+- **Three AI wire protocols: Claude, Gemini and everything OpenAI-compatible.**
+  The vision client only spoke `/chat/completions`, so a Claude or Gemini key
+  could not be used at all. It now dispatches on a provider — `openai`
+  (OpenAI, DeepSeek, xAI Grok, OpenRouter, Qwen-VL, GLM-4V, Kimi, SiliconFlow,
+  Ollama / LM Studio), `anthropic` (`POST {base}/messages`, `x-api-key` +
+  `anthropic-version`, image block first) and `google`
+  (`POST {base}/models/{model}:generateContent?key=…`, `inlineData`,
+  `systemInstruction`) — each with its own request body and response parser.
+  The Settings → AI provider dropdown carries the protocol with the row
+  (OpenAI / Anthropic Claude / Google Gemini / xAI Grok / DeepSeek /
+  OpenRouter / Qwen-VL / GLM-4V / Kimi / SiliconFlow / Ollama / Custom), plus a
+  separate **Protocol** row for a hand-typed gateway; a hand-edited URL with no
+  dropdown choice is guessed from the host. `pinsight ai --provider` and the
+  MCP `ai_analyze` tool's new `provider` / `model` arguments override it per
+  call. Tests pin the wire shape of each protocol against a mock server
+  (headers, path, query) and the three response parsers.
+- **The AI answer panel names the model, shows what was asked, and takes a
+  follow-up.** A Claude answer is not an OpenAI answer, so the panel now says
+  which model produced it and echoes the instruction. A follow-up field asks a
+  second question about the same crop without closing the panel; while it has
+  focus, Enter submits the question instead of confirming the whole capture.
+- **Global hotkey `Ctrl+Shift+I`: ask the model about the last capture.**
+  The AI-era counterpart of `Ctrl+Shift+S` (save last) — the AI path no longer
+  requires opening the window first. Unconfigured, it says why and opens
+  Settings → AI; also in the tray menu.
+- **Docker image for the headless MCP server.** The desktop app is
+  desktop-only by design (capture, pins, recording, hotkeys, tray; no WebView),
+  so the image ships what genuinely works without a window: `pinsight mcp-http`
+  plus Tesseract (English + Chinese + Japanese) and the vision client.
+  `ocr_image`, `ai_analyze` and `long_screenshot` work in the container; the
+  UI-backed tools fail at once with a "needs the window" message. `HEALTHCHECK`
+  runs a new `pinsight healthcheck` subcommand that probes `/health` and
+  confirms the answer is PinSight. CI lints the Dockerfile with hadolint and
+  syntax-checks the entrypoint.
+- **A process-level smoke test (`tools/smoke_test.py`).** Unit tests cover the
+  pure functions; this runs the built binary and checks the two MCP transports,
+  the three AI wire protocols against a local mock endpoint, the CLI and the
+  Docker healthcheck. It needs no display server and no network, so both CI
+  pipelines run it.
 - **Clear the whole gallery, with the same undo bar as a delete.** The gallery
   had no way to empty itself — the only "clear history" was in the tray menu
   and it dropped the *in-memory* recent list, not the files. "Clear all" now
@@ -23,6 +62,27 @@ All notable changes to PinSight are documented here. The format follows
   the ring is drawn on the tile as an accent outline, and a quiet hint next to
   the search box names the two keys. The cursor only appears once you press an
   arrow, so it never steals Enter from a focused field.
+
+### Fixed
+
+- **`pinsight --mcp` no longer needs a display server.** It used to start the
+  whole GUI (event loop, tray, hotkey registration) and spawn the stdio server
+  alongside it, so an MCP client on a headless machine — CI, a server, an ssh
+  session — hung on `initialize` forever, and a box without X11/Wayland aborted
+  with a winit error. `--mcp` now runs the stdio server headless (no window, no
+  event loop); `--mcp --with-gui` keeps the old behaviour for the tools that
+  need the window. This is also what makes the Docker image possible.
+- **Recording a hotkey no longer gets swallowed by the global hotkey it is
+  trying to capture.** Pressing an already-bound combination (Ctrl+Shift+F)
+  during recording started a full-screen capture and copied it to the
+  clipboard, and the recorder never saw the keypress — because the OS had
+  already handed that combination to us. The global bindings are now released
+  while a recorder is open and put back when it closes (bound / cancel /
+  rejected / leaving the tab). The recorder's placeholder is also a short
+  label now: the full sentence ("Press the new combination… (Esc to cancel)")
+  ran into the Record button, or wrapped to three lines in a 22 px field.
+- **`initialize` answers with the protocol version it speaks** when the client
+  omits `protocolVersion`, instead of always echoing a hardcoded default.
 
 ### Changed
 

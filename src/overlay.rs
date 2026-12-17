@@ -243,10 +243,26 @@ pub struct CaptureSession {
     ai_answer: Option<Result<String, String>>,
     /// Whether the AI answer panel is open.
     ai_open: bool,
+    /// The instruction the in-flight / last answer was produced with, so the
+    /// panel can show what was asked and a follow-up replaces it.
+    ai_question: Option<String>,
+    /// Editable follow-up question in the AI panel.
+    ai_follow: String,
     /// Creation instant, for the wing-unfold entrance of the dim mask.
     born_at: std::time::Instant,
     tr: &'static Strings,
     palette: Palette,
+}
+
+/// Whether a floating panel's text field currently owns the keyboard.
+///
+/// The AI follow-up box is the only focusable widget in the overlay, so
+/// "something is focused while the AI panel is open" is exactly that field.
+/// While it owns the keyboard, Enter must reach the field (submit the question)
+/// instead of confirming the whole capture, and Escape must not close the
+/// overlay.
+fn panel_field_owns_keys(ai_panel_open: bool, something_focused: bool) -> bool {
+    ai_panel_open && something_focused
 }
 
 impl CaptureSession {
@@ -300,6 +316,8 @@ impl CaptureSession {
             ai_rx: None,
             ai_answer: None,
             ai_open: false,
+            ai_question: None,
+            ai_follow: String::new(),
             born_at: std::time::Instant::now(),
             tr,
             palette,
@@ -375,6 +393,13 @@ impl CaptureSession {
         // Captured before handling: committing on Enter clears `editing`, but
         // that same Enter must not also confirm the whole capture.
         let editing_text = self.editing.is_some();
+        // A floating panel's own text field (the AI follow-up box) owns Enter
+        // while it has focus: the same Enter must not confirm the whole capture
+        // or copy the selection while the user is typing a question. The field
+        // is the only focusable widget in the overlay, so "something is focused
+        // while the panel is open" is exactly that box.
+        let panel_text_focused =
+            panel_field_owns_keys(self.ai_open, ctx.memory(|m| m.focused().is_some()));
 
         // Enable the OS input method (IME) while a text field is open. Without
         // this the overlay window never receives composition events, so a
@@ -388,7 +413,7 @@ impl CaptureSession {
         }
 
         self.handle_keyboard(ui);
-        if !editing_text {
+        if !editing_text && !panel_text_focused {
             if let Some(action) = self.keyboard_action(ui) {
                 return Some(self.finish(action));
             }
@@ -2148,6 +2173,12 @@ impl CaptureSession {
     /// The request runs on a worker thread; [`CaptureSession::poll_ai`]
     /// collects the answer so the overlay never freezes while it thinks.
     fn start_ai(&mut self) {
+        self.start_ai_with(None);
+    }
+
+    /// Kick off an analysis with an optional instruction of its own (the
+    /// panel's follow-up field). `None` = the configured / default prompt.
+    fn start_ai_with(&mut self, question: Option<String>) {
         // One job at a time.
         if self.ai_rx.is_some() {
             return;
@@ -2162,6 +2193,13 @@ impl CaptureSession {
         };
         self.ai_answer = None;
         self.ai_open = true;
+        let question = question
+            .map(|q| q.trim().to_string())
+            .filter(|q| !q.is_empty());
+        self.ai_question = Some(match &question {
+            Some(q) => q.clone(),
+            None => self.prefs.ai.effective_prompt().to_string(),
+        });
         // Same anchor as the OCR / QR panels: show one at a time.
         self.ocr_open = false;
         self.qr_open = false;
@@ -2181,16 +2219,21 @@ impl CaptureSession {
             } else {
                 None
             };
+            let prompt = match &question {
+                Some(q) => q.clone(),
+                None => prefs.effective_prompt().to_string(),
+            };
             let req = crate::ai::AiRequest {
                 base_url: &prefs.base_url,
                 api_key: &prefs.api_key,
                 model: &prefs.model,
-                prompt: prefs.effective_prompt(),
+                prompt: &prompt,
                 max_tokens: prefs.max_tokens,
                 timeout_secs: prefs.timeout_secs,
                 max_side: prefs.max_side,
                 ocr_text: ocr_text.as_deref(),
                 proxy: proxy.as_deref(),
+                provider: prefs.protocol(),
             };
             let res = crate::ai::analyze(&crop, &req);
             let _ = tx.send(res);
@@ -2223,7 +2266,7 @@ impl CaptureSession {
         }
         let p = self.palette;
         let t = self.tr;
-        let width = 340.0_f32;
+        let width = 360.0_f32;
         // Anchor above the selection, like the OCR panel, and clamp on screen.
         let anchor = match self.selection {
             Some(r) => {
@@ -2239,13 +2282,16 @@ impl CaptureSession {
             ),
             anchor.y.clamp(
                 screen.top() + 8.0,
-                (screen.bottom() - 220.0).max(screen.top() + 8.0),
+                (screen.bottom() - 260.0).max(screen.top() + 8.0),
             ),
         );
 
         let running = self.ai_rx.is_some();
         let answer = self.ai_answer.clone();
+        let question = self.ai_question.clone();
+        let model = self.prefs.ai.model.clone();
         let mut retry = false;
+        let mut asked: Option<String> = None;
         egui::Area::new(egui::Id::new(("pinsight-ai", self.monitor.id)))
             .order(egui::Order::Foreground)
             .fixed_pos(pos)
@@ -2275,6 +2321,25 @@ impl CaptureSession {
                                 },
                             );
                         });
+                        // Which model answered — a Claude / Gemini / GPT answer
+                        // is not interchangeable, and the user asked for that.
+                        if !model.trim().is_empty() {
+                            ui.label(
+                                egui::RichText::new(t.ov_ai_model.replace("{model}", model.trim()))
+                                    .size(ui::scaled(ui, 11.0))
+                                    .color(p.text_weak),
+                            );
+                        }
+                        // The instruction that produced this answer, so a
+                        // follow-up visibly replaces the question above it.
+                        if let Some(q) = question.as_deref() {
+                            let short: String = q.chars().take(120).collect();
+                            ui.label(
+                                egui::RichText::new(format!("› {short}"))
+                                    .size(ui::scaled(ui, 11.5))
+                                    .color(p.text_weak),
+                            );
+                        }
                         ui.separator();
                         match (&answer, running) {
                             (_, true) => {
@@ -2298,7 +2363,16 @@ impl CaptureSession {
                                 });
                             }
                             (Some(Err(e)), false) => {
-                                ui.colored_label(p.danger, crate::ai::ai_error_text(e, t));
+                                // A provider's error body can be a long JSON
+                                // blob; scroll it instead of letting it push
+                                // the retry button and the follow-up field off
+                                // the panel.
+                                egui::ScrollArea::vertical()
+                                    .id_salt("pinsight-ai-error")
+                                    .max_height(120.0)
+                                    .show(ui, |ui| {
+                                        ui.colored_label(p.danger, crate::ai::ai_error_text(e, t));
+                                    });
                                 ui.separator();
                                 if ui.button(t.ov_ai_retry).clicked() {
                                     retry = true;
@@ -2308,9 +2382,39 @@ impl CaptureSession {
                                 ui.label(t.ov_ai_running);
                             }
                         }
+                        // Follow-up: the answer above is discarded and the
+                        // question takes the place of the configured prompt, so
+                        // "what is the error?" can be asked about the same crop
+                        // without leaving the panel.
+                        ui.separator();
+                        ui.label(
+                            egui::RichText::new(t.ov_ai_ask)
+                                .size(ui::scaled(ui, 11.0))
+                                .color(p.text_weak),
+                        );
+                        let input = ui.add(
+                            egui::TextEdit::singleline(&mut self.ai_follow)
+                                .desired_width(f32::INFINITY)
+                                .hint_text(t.ov_ai_ask_hint)
+                                .interactive(!running),
+                        );
+                        let submitted =
+                            input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        let ready = !self.ai_follow.trim().is_empty() && !running;
+                        if (submitted && ready)
+                            || ui
+                                .add_enabled(ready, egui::Button::new(t.ov_ai_send))
+                                .clicked()
+                        {
+                            asked = Some(self.ai_follow.trim().to_string());
+                        }
                     });
             });
-        if retry {
+        if let Some(q) = asked {
+            self.ai_follow.clear();
+            self.ai_answer = None;
+            self.start_ai_with(Some(q));
+        } else if retry {
             self.ai_answer = None;
             self.start_ai();
         }
@@ -3325,6 +3429,19 @@ mod tests {
         let mut session = CaptureSession::new(monitor, img, Intent::Copy, tr, palette);
         session.prefs.ai = ai;
         session
+    }
+
+    #[test]
+    fn an_ai_follow_up_field_owns_enter_while_it_has_focus() {
+        // Enter normally confirms the whole capture (copy / save / pin). While
+        // the AI follow-up box has focus, that same Enter has to submit the
+        // question instead — otherwise typing "what colour is it?" and pressing
+        // Enter copies the screenshot and closes the overlay.
+        assert!(panel_field_owns_keys(true, true));
+        // Closed panel: Enter behaves as before, focused-or-not.
+        assert!(!panel_field_owns_keys(false, true));
+        // Open panel but nothing focused: Enter still confirms.
+        assert!(!panel_field_owns_keys(true, false));
     }
 
     #[test]

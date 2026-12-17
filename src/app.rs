@@ -321,6 +321,8 @@ pub(crate) enum TrayCommand {
     ToggleHotkeys,
     /// Snap the UI control under the cursor (smart / control-level capture).
     CaptureControl,
+    /// Ask the vision model about the last capture.
+    AiLast,
     /// Open the releases page in the browser.
     CheckUpdate,
     /// Relaunch the process.
@@ -635,6 +637,15 @@ pub struct PinSightApp {
     tray_sig: (Vec<u64>, bool, bool, bool, Vec<(u32, String, bool)>),
 }
 
+/// Whether a recorder currently owns keyboard input. A hotkey recorder is
+/// capturing the combination the user is pressing, so no global hotkey may
+/// fire on it — the OS-level shortcut would swallow the very keypress the
+/// recorder is waiting for, and the action would run instead of the binding
+/// being set.
+fn recorder_owns_input(recording_hotkey: bool, recording_app_key: bool) -> bool {
+    recording_hotkey || recording_app_key
+}
+
 impl PinSightApp {
     pub fn new(
         cc: &CreationContext<'_>,
@@ -925,6 +936,16 @@ impl PinSightApp {
     /// not let a second capture session layer on top of it.
     fn capture_blocked_by_ui(&self, ctx: &egui::Context) -> bool {
         if self.trim_dialog.is_some() || self.config_move.is_some() {
+            return true;
+        }
+        // A hotkey recorder is open: the user is pressing the combination they
+        // want to bind, so the OS-level hotkey must not fire on it (Ctrl+Shift+F
+        // would start a full-screen capture and swallow the very keypress the
+        // recorder is waiting for). Same for the in-app key recorder.
+        if recorder_owns_input(
+            self.recording_hotkey.is_some(),
+            self.recording_app_key.is_some(),
+        ) {
             return true;
         }
         // Our own window is focused AND one of its widgets (a text field, a
@@ -2675,6 +2696,12 @@ impl PinSightApp {
                     }
                 }
                 Action::SaveLast => self.save_last(),
+                Action::AiLast => {
+                    if blocked {
+                        continue;
+                    }
+                    self.ai_last(ctx);
+                }
                 Action::TogglePins => self.toggle_all_pins(),
                 Action::RepeatCapture => {
                     if blocked {
@@ -2792,6 +2819,26 @@ impl PinSightApp {
             }
             Err(err) => self.toast(format!("{}: {err}", self.tr.tr.save_failed), true),
         }
+    }
+
+    /// Ask the vision model about the last capture, straight from the global
+    /// hotkey: the AI-era counterpart of `save_last`. Opens the editor on that
+    /// capture and starts the analysis there, so the answer lands in the same
+    /// panel the AI pill uses.
+    fn ai_last(&mut self, ctx: &egui::Context) {
+        if !self.config.ai.is_configured() {
+            // Say why, and go to the settings slice that fixes it — the same
+            // contract as the dimmed Action Bar pills.
+            self.toast(self.ai_blocked_reason().to_string(), true);
+            self.page = Page::Settings;
+            self.config.settings_tab = config::SettingsTab::Ai;
+            return;
+        }
+        if self.last_image.is_none() {
+            self.toast(self.tr.tr.nothing_to_save, true);
+            return;
+        }
+        self.edit_last_with(ctx, LastEdit::Ai);
     }
 
     fn upload_last(&mut self) {
@@ -4376,6 +4423,11 @@ impl PinSightApp {
                 label: row(t.tray_save_last, &hk.save_last),
                 command: TrayCommand::SaveLast,
             },
+            TrayItem::Command {
+                id: 23,
+                label: row(t.tray_ai_last, &hk.ai_last),
+                command: TrayCommand::AiLast,
+            },
             TrayItem::Separator,
             TrayItem::Command {
                 id: 7,
@@ -4554,6 +4606,7 @@ impl PinSightApp {
                     }
                 }
                 TrayCommand::SaveLast => self.save_last(),
+                TrayCommand::AiLast => self.ai_last(ctx),
                 TrayCommand::RepeatLast(action) => {
                     if blocked || ui_opened_this_batch {
                         continue;
@@ -6940,8 +6993,12 @@ impl PinSightApp {
                 self.config.settings_tab = tab;
                 let _ = self.config.save();
             }
-            // Leaving the hotkeys tab must not leave a recorder dangling.
-            self.recording_hotkey = None;
+            // Leaving the hotkeys tab must not leave a recorder dangling:
+            // clear it and put the global bindings back (they were released
+            // while the recorder was open).
+            if self.recording_hotkey.is_some() {
+                self.disarm_hotkey_recorder();
+            }
         }
         ui.add_space(14.0);
 
@@ -9471,26 +9528,51 @@ impl PinSightApp {
                 }
             });
 
-            // Provider presets fill in base URL + model; "Custom" leaves both
-            // fields as the user typed them.
+            // Provider presets fill in protocol + base URL + model; "Custom"
+            // leaves the three fields as the user typed them. The protocol
+            // travels with the row so Claude / Gemini are not sent to
+            // `/chat/completions`.
             ui::field_row(ui, p, t.ai_preset, |ui| {
-                let current = crate::ai::PRESETS
-                    .iter()
-                    .find(|(_, url, _)| !url.is_empty() && *url == self.config.ai.base_url)
-                    .map(|(name, _, _)| *name)
+                let current = crate::ai::preset_for_base_url(&self.config.ai.base_url)
+                    .map(|p| p.label)
                     .unwrap_or("Custom");
                 egui::ComboBox::from_id_salt("pinsight-ai-preset")
                     .selected_text(current)
-                    .width(168.0)
+                    .width(292.0)
                     .show_ui(ui, |ui| {
-                        for (name, url, model) in crate::ai::PRESETS {
-                            // "Custom" has no preset values: picking it keeps
+                        for preset in crate::ai::PRESETS {
+                            // "Custom" has no values: picking it keeps
                             // whatever the user already typed.
-                            if !url.is_empty()
-                                && ui.selectable_label(current == name, name).clicked()
+                            if !preset.is_custom()
+                                && ui
+                                    .selectable_label(current == preset.label, preset.label)
+                                    .clicked()
                             {
-                                self.config.ai.base_url = url.to_string();
-                                self.config.ai.model = model.to_string();
+                                self.config.ai.provider = preset.provider.key().to_string();
+                                self.config.ai.base_url = preset.base_url.to_string();
+                                self.config.ai.model = preset.model.to_string();
+                                self.ai_test_result = None;
+                                let _ = self.config.save();
+                            }
+                        }
+                    });
+            });
+
+            // The protocol is shown separately so a hand-typed gateway can say
+            // which of the three request shapes to speak without guessing.
+            ui::field_row(ui, p, t.ai_protocol, |ui| {
+                let current = self.config.ai.protocol();
+                egui::ComboBox::from_id_salt("pinsight-ai-protocol")
+                    .selected_text(current.label())
+                    .width(292.0)
+                    .show_ui(ui, |ui| {
+                        for provider in crate::ai::Provider::ALL {
+                            if ui
+                                .selectable_label(current == provider, provider.label())
+                                .clicked()
+                            {
+                                self.config.ai.provider = provider.key().to_string();
+                                self.ai_test_result = None;
                                 let _ = self.config.save();
                             }
                         }
@@ -9806,6 +9888,7 @@ impl PinSightApp {
                 max_side: 512,
                 ocr_text: None,
                 proxy: None,
+                provider: prefs.protocol(),
             };
             let res = crate::ai::analyze(&img, &req);
             let _ = tx.send(res);
@@ -10277,8 +10360,9 @@ impl PinSightApp {
                 self.hotkeys.failure_for(Action::RepeatCapture),
                 self.hotkeys.failure_for(Action::PickColor),
                 self.hotkeys.failure_for(Action::CaptureControl),
+                self.hotkeys.failure_for(Action::AiLast),
             ];
-            let fields: [(&mut String, &str); 10] = [
+            let fields: [(&mut String, &str); 11] = [
                 (&mut self.hotkey_draft.capture_area, t.hk_capture_area),
                 (&mut self.hotkey_draft.capture_full, t.hk_capture_full),
                 (&mut self.hotkey_draft.pin_clipboard, t.hk_pin_clipboard),
@@ -10289,8 +10373,12 @@ impl PinSightApp {
                 (&mut self.hotkey_draft.repeat_capture, t.hk_repeat_capture),
                 (&mut self.hotkey_draft.pick_color, t.hk_pick_color),
                 (&mut self.hotkey_draft.capture_control, t.hk_capture_control),
+                (&mut self.hotkey_draft.ai_last, t.hk_ai_last),
             ];
 
+            // Set inside the closure (which already holds `&mut self`) and
+            // applied after the loop, when the draft borrow is over.
+            let mut arm_record: Option<HotkeyTarget> = None;
             for (i, (value, label)) in fields.into_iter().enumerate() {
                 let failure = status[i];
                 let recording = self.recording_hotkey == Some(HotkeyTarget::Main(i));
@@ -10300,7 +10388,7 @@ impl PinSightApp {
                         // pressed combination never lands in the text box.
                         let (rect, response) =
                             ui.allocate_exact_size(egui::vec2(150.0, 22.0), egui::Sense::click());
-                        let _ = response;
+                        response.on_hover_text(t.hk_press_prompt);
                         ui.painter().rect_filled(rect, 6.0, p.accent_soft);
                         ui.painter().rect_stroke(
                             rect,
@@ -10308,8 +10396,13 @@ impl PinSightApp {
                             egui::Stroke::new(1.5, p.accent),
                             egui::StrokeKind::Inside,
                         );
+                        // A short label inside the field: the full sentence
+                        // ("Press the new combination… (Esc to cancel)") ran
+                        // into the Record button when unwrapped, and wrapped
+                        // to three lines it overflowed a 22 px field. The long
+                        // form stays one hover away on the field itself.
                         let galley = ui.painter().layout_no_wrap(
-                            t.hk_press_prompt.to_owned(),
+                            t.hk_press_short.to_owned(),
                             egui::FontId::proportional(11.0),
                             p.accent,
                         );
@@ -10342,7 +10435,7 @@ impl PinSightApp {
 
                     let record = ui::link_button(ui, p, Icon::Keyboard, t.hk_press);
                     if record.clicked() {
-                        self.recording_hotkey = Some(HotkeyTarget::Main(i));
+                        arm_record = Some(HotkeyTarget::Main(i));
                     }
 
                     if let Some(kind) = failure {
@@ -10360,14 +10453,21 @@ impl PinSightApp {
                 });
             }
 
+            if let Some(target) = arm_record {
+                self.arm_hotkey_recorder(target);
+            }
+
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 if ui::link_button(ui, p, Icon::Check, t.apply).clicked() {
                     self.config.hotkeys = self.hotkey_draft.clone();
                     let _ = self.config.save();
-                    self.hotkeys
-                        .rebind(&self.config.hotkeys, &self.config.pin_groups);
-                    self.recording_hotkey = None;
+                    if self.recording_hotkey.is_some() {
+                        self.disarm_hotkey_recorder();
+                    } else {
+                        self.hotkeys
+                            .rebind(&self.config.hotkeys, &self.config.pin_groups);
+                    }
                     if self.hotkeys.failures.is_empty() {
                         self.toast(self.tr.tr.hotkeys_applied, false);
                     } else {
@@ -10379,9 +10479,12 @@ impl PinSightApp {
                     self.hotkey_draft = HotkeyConfig::default();
                     self.config.hotkeys = self.hotkey_draft.clone();
                     let _ = self.config.save();
-                    self.hotkeys
-                        .rebind(&self.config.hotkeys, &self.config.pin_groups);
-                    self.recording_hotkey = None;
+                    if self.recording_hotkey.is_some() {
+                        self.disarm_hotkey_recorder();
+                    } else {
+                        self.hotkeys
+                            .rebind(&self.config.hotkeys, &self.config.pin_groups);
+                    }
                 }
             });
 
@@ -10392,6 +10495,29 @@ impl PinSightApp {
             }
             let _ = ctx;
         });
+    }
+
+    /// Arm the hotkey recorder for `target`.
+    ///
+    /// The global hotkeys are released while the recorder is open: the OS
+    /// registry hands a registered combination to *us* first, so pressing an
+    /// existing binding (Ctrl+Shift+F) would start a capture and the recorder
+    /// would never see the keypress. With everything unbound the keystroke
+    /// reaches the window normally, and `disarm_hotkey_recorder` (or the
+    /// commit path) puts the bindings back.
+    fn arm_hotkey_recorder(&mut self, target: HotkeyTarget) {
+        if self.recording_hotkey.is_none() {
+            self.hotkeys.unbind_all();
+        }
+        self.recording_hotkey = Some(target);
+    }
+
+    /// Put the global hotkeys back after a recorder session ends, and clear the
+    /// recorder state. Called from every exit path (bound / cancel / rejected).
+    fn disarm_hotkey_recorder(&mut self) {
+        self.recording_hotkey = None;
+        self.hotkeys
+            .rebind(&self.config.hotkeys, &self.config.pin_groups);
     }
 
     /// Read one key press and store it as the draft binding for `index`.
@@ -10432,17 +10558,20 @@ impl PinSightApp {
             // Esc backs out quietly — an error toast for "I changed my mind"
             // reads like something went wrong.
             Outcome::Cancelled => {
-                self.recording_hotkey = None;
+                self.disarm_hotkey_recorder();
                 self.toast(self.tr.tr.hk_cancelled, false);
                 return;
             }
             Outcome::Rejected => {
-                self.recording_hotkey = None;
+                self.disarm_hotkey_recorder();
                 self.toast(self.tr.tr.hk_rejected, true);
                 return;
             }
             Outcome::Bound(text) => text,
         };
+        // The recorder is done: release the state. The bindings themselves are
+        // rebound on the last line of this function (after the new value is in
+        // the config), so no code path leaves them unbound.
         self.recording_hotkey = None;
         // Refuse a combination another action already owns: both would be
         // registered, the second would fail, and the settings page would show
@@ -10462,6 +10591,10 @@ impl PinSightApp {
                 .any(|binding| binding.eq_ignore_ascii_case(&text)),
         };
         if duplicate {
+            // Nothing changed, but the recorder had released the global
+            // bindings on arm — put them back before refusing.
+            self.hotkeys
+                .rebind(&self.config.hotkeys, &self.config.pin_groups);
             self.toast(self.tr.tr.hk_duplicate, true);
             return;
         }
@@ -10478,6 +10611,7 @@ impl PinSightApp {
                     7 => &mut self.hotkey_draft.repeat_capture,
                     8 => &mut self.hotkey_draft.pick_color,
                     9 => &mut self.hotkey_draft.capture_control,
+                    10 => &mut self.hotkey_draft.ai_last,
                     _ => &mut self.hotkey_draft.capture_area,
                 };
                 *field = text;
@@ -10832,7 +10966,7 @@ impl PinSightApp {
                 }
                 ui.add_space(4.0);
                 if ui::link_button(ui, p, Icon::Keyboard, t.hk_press).clicked() {
-                    self.recording_hotkey = Some(target);
+                    self.arm_hotkey_recorder(target);
                 }
                 if !current.is_empty()
                     && ui::link_button(ui, p, Icon::Close, t.key_cancel).clicked()
@@ -11322,6 +11456,18 @@ mod tests {
             .single()
             .expect("ambiguous local noon");
         std::time::UNIX_EPOCH + Duration::from_secs(stamp.timestamp() as u64)
+    }
+
+    #[test]
+    fn a_hotkey_recorder_owns_the_keyboard_while_it_is_open() {
+        // While a recorder is waiting for the new combination, no global
+        // hotkey may fire: Ctrl+Shift+F would start a full-screen capture and
+        // swallow the keypress the recorder is waiting for (issue #1 report).
+        assert!(recorder_owns_input(true, false));
+        assert!(recorder_owns_input(false, true));
+        assert!(recorder_owns_input(true, true));
+        // With no recorder open the shortcuts behave normally.
+        assert!(!recorder_owns_input(false, false));
     }
 
     #[test]
