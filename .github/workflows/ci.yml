@@ -42,7 +42,9 @@ jobs:
       # protocols against a local mock endpoint, the CLI and the healthcheck.
       # It runs headless on purpose — no window, no display server.
       - name: Smoke test
-        run: python tools/smoke_test.py
+        # `--release`: Windows only builds the release profile, so there is no
+        # target/debug/pinsight to pick up.
+        run: python tools/smoke_test.py --release
 
   # Ask the CNB pipeline to pull this commit right now.
   #

@@ -65,7 +65,9 @@
     # protocols against a local mock endpoint, the CLI and the healthcheck. All
     # of it runs headless, so no X server is needed in this container.
     - name: smoke test (headless)
-      script: python3 tools/smoke_test.py
+      # `--release`: the only binary this pipeline builds. CARGO_TARGET_DIR is
+      # /data/target, so the default target/debug path never exists here.
+      script: python3 tools/smoke_test.py --release
     # The Docker image ships the same release binary built from this tree. A
     # check that the release profile still builds on its own (with the
     # headless dependencies the image installs) plus a Dockerfile syntax check
