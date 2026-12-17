@@ -854,7 +854,7 @@ Issues and PRs are welcome. Before submitting:
 2. Describe reproduction steps, Windows version and display scaling.
 3. Attach screenshots or recordings for UI changes.
 
-See [CONTRIBUTING.md](CONTRIBUTING.md).
+See [CONTRIBUTING.md](CONTRIBUTING.md). Versioning rules: [docs/VERSIONING.md](docs/VERSIONING.md).
 
 ## License
 

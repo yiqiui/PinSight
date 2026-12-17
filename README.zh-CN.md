@@ -918,7 +918,7 @@ CNB 分支页的「双向同步」按钮（`.cnb/web_trigger.yml`）可以手动
 2. 说明复现步骤、Windows 版本、显示器缩放比例。
 3. 涉及 UI 的改动请附截图或录屏。
 
-详见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+详见 [CONTRIBUTING.md](CONTRIBUTING.md)。版本号规则见 [docs/VERSIONING.md](docs/VERSIONING.md)。
 
 ## License
 
