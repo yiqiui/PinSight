@@ -7,6 +7,14 @@ All notable changes to PinSight are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **Sync failures from a malformed secret file now say so.** The push stage's
+  `imports` is parsed by the platform before any script runs, so a duplicate
+  key in `yiqiui/pinsight-secrets/github-sync.yml` killed the stage with
+  `Failed to parse file: github-sync.yml / duplicated mapping key (4:1)` — no
+  log of what was being synced, and it reads like a broken pipeline. The
+  self-test now pins the shape the README documents (flat, one key each, the
+  secret imported by that one stage only), and the `.cnb.yml` comment next to
+  the `imports` plus both READMEs name that error and its one-line fix.
 
 - **Three AI wire protocols: Claude, Gemini and everything OpenAI-compatible.**
   The vision client only spoke `/chat/completions`, so a Claude or Gemini key
