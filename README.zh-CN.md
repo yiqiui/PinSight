@@ -859,7 +859,7 @@ Release 不镜像，见下文。
 | GitHub | `.github/workflows/ci.yml`（`notify-cnb` job） | 提交后调 OPENAPI，让 CNB 立刻同步 |
 | GitHub | `.github/workflows/release.yml` | 六个平台的安装包 → GitHub Release |
 | CNB | `.cnb.yml`（`main` push / PR） | Linux **amd64 + arm64**：fmt、clippy `-D warnings`、test、release 构建 |
-| CNB | `.cnb.yml`（`api_trigger_sync`，另有每小时一次定时兜底） | 双向同步代码 |
+| CNB | `.cnb.yml`（`push` / `api_trigger_sync`） | 双向同步代码 |
 
 同步的两个方向都在 CNB 的流水线里跑，由 `tools/sync_mirror.py` 驱动
 （`--direction both` 一次跑完全部两步）：
@@ -895,13 +895,18 @@ CI 和 Release 工作流，什么都不跑。
    刻失败并报 `GetResourceAccess: not found` 或 `GITHUB_SYNC_TOKEN is empty`；
    CI 任务和 GitHub → CNB 的拉取不受影响。
 
-推送后不需要任何手工操作。**同步是怎么触发的**：提交到 CNB 由 `.cnb.yml`
-自己的 `push` 同步任务直接跑；提交到 GitHub 由 `ci.yml` 的 `notify-cnb` job 调
-CNB 的 OPENAPI（`POST /yiqiui/PinSight/-/build/start`，事件 `api_trigger_sync`），
-几秒内触发同一个同步任务。GitHub 这一侧需要第二个密钥 `CNB_TRIGGER_TOKEN`
-（CNB 个人访问令牌，权限 `repo-cnb-trigger:rw`），配在 GitHub 仓库的 Actions
-secrets 里；没配时这个通知会跳过并留下一条 warning，改由每小时的定时任务兜底。
-想立刻同步，随时可以在 CNB 分支页点「双向同步」（`.cnb/web_trigger.yml`）。
+推送后不需要任何手工操作，也**没有任何定时任务**——两个方向都在提交那一刻触发：
+
+- **提交到 CNB** → `.cnb.yml` 的 `main.push` 里就带着同步任务，直接跑。
+- **提交到 GitHub** → `ci.yml` 的 `notify-cnb` job 在推送落地时调 CNB 的 OPENAPI
+  （`POST /yiqiui/PinSight/-/build/start`，事件 `api_trigger_sync`），`.cnb.yml`
+  为这个事件跑同一个同步任务。这一半需要第二个密钥 `CNB_TRIGGER_TOKEN`（CNB 个人
+  访问令牌，权限 `repo-cnb-trigger:rw`），配在 GitHub 仓库的 Actions secrets 里。
+  因为后面没有定时任务兜底，令牌没配或触发被拒时 `notify-cnb` 会直接报错，而不是
+  悄悄跳过。
+
+CNB 分支页的「双向同步」按钮（`.cnb/web_trigger.yml`）可以手动跑同一套同步，用于
+某一边当时不可达、通知没发出去的情况。
 
 ---
 

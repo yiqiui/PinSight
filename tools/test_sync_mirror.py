@@ -287,9 +287,29 @@ def test_code_only(root: str) -> None:
     check("release" not in (r.stdout + r.stderr).lower(), f"and never says 'release'\n{r.stdout}{r.stderr}")
 
 
+def test_no_timer(root: str) -> None:
+    """Both directions fire on the commit itself - nothing polls.
+
+    The old `crontab:` block was the only thing that ran on a clock; a push to
+    CNB is the `push` block, a push to GitHub is the OPENAPI trigger that
+    ci.yml's notify-cnb job calls. If a cron ever comes back, this catches it.
+    """
+    print("no timer: sync is triggered by push on both sides")
+    cnb_yml = open(os.path.join(HERE, "..", ".cnb.yml")).read()
+    ci_yml = open(os.path.join(HERE, "..", ".github", "workflows", "ci.yml")).read()
+    check("crontab" not in cnb_yml, ".cnb.yml has no crontab block")
+    check("api_trigger_sync" in cnb_yml, ".cnb.yml handles the api_trigger_sync event")
+    check("crontab" not in ci_yml and "schedule:" not in ci_yml, "ci.yml has no scheduled workflow")
+    check("build/start" in ci_yml, "ci.yml calls the OPENAPI build/start endpoint")
+    check("api_trigger_sync" in ci_yml, "with the event name .cnb.yml listens for")
+    # Whatever the nudge needs is a hard failure now: no cron catches up later.
+    check("::error::" in ci_yml, "a refused or missing-token trigger fails the job")
+    check("hourly cron" not in ci_yml, "and nothing in ci.yml promises a cron fallback")
+
+
 def main() -> int:
     for fn in (test_fast_forward, test_merge, test_conflict, test_tags, test_both,
-               test_pipeline_stages, test_token_required, test_code_only):
+               test_pipeline_stages, test_token_required, test_code_only, test_no_timer):
         with tempfile.TemporaryDirectory(prefix="pinsight-sync-") as root:
             fn(root)
     print("\nall sync tests passed")
