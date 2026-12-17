@@ -19,6 +19,9 @@ All notable changes to PinSight are documented here. The format follows
 
 ### Added
 
+- **Versioning policy.** `docs/VERSIONING.md` defines the SemVer/Keep-a-Changelog
+  bump rules (0.x: feature -> minor, fix -> patch; 1.0+: standard SemVer) and
+  the release checklist aligned with the existing `release.yml` guards.
 - **CNB-hosted CI.** The repository is mirrored on cnb.cool but its only CI was
   `.github/workflows/`, which CNB never runs — so `check-status` on a CNB pull
   request always came back empty. `.cnb.yml` now runs the same four checks
