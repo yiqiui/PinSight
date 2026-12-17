@@ -1865,8 +1865,9 @@ pub fn action_bar(
         ui.spacing_mut().item_spacing = Vec2::new(5.0, 6.0);
         for (action, icon, label, enabled, reason) in action_bar_items(state, t) {
             let primary = matches!(action, Action::Copy);
-            // A disabled pill that has somewhere to send the user is still
-            // clickable, and the arrow in the tooltip says so.
+            // A disabled pill that has somewhere to send the user stays
+            // clickable: clicking it is how they get to the settings slice
+            // that turns it on.
             let fixable = !enabled && action.settings_tab(state).is_some();
             let response = action_button_dimmed(
                 ui,
