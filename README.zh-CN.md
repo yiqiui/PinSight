@@ -97,8 +97,8 @@ PinSight 仍在快速迭代：滚动长截图的边界情况（固定页眉、�
 | 自定义背景 | ✅ | 主窗口背景图：文件选择、高斯模糊、压暗 veil、cover/contain/stretch 三种适配 |
 | 开机自启 | ✅ | Windows 注册表 / Linux `.desktop` / macOS LaunchAgent，设置页一键开关 |
 | 便携模式 | ✅ | `--portable` 或 `pinsight.portable` 标记文件：配置与截图全部落在安装目录内 |
-| MCP | ✅ | `--mcp` 启动 stdio 服务，设置页可一键随界面启动；另可在 `127.0.0.1` 提供 HTTP 端点；暴露 11 个工具（含 `ocr_image` 与 `ai_analyze`） |
-| AI 解读 | ✅ | 截图后一键问视觉模型「这是什么 / 下一步做什么」：覆盖层工具栏 + 首页 Action Bar + `pinsight ai` + MCP `ai_analyze`；任何 OpenAI 兼容端点（OpenAI、OpenRouter、通义千问 VL、GLM-4V、本地 Ollama / LM Studio）；设置页有预设、连接测试与超时/尺寸/长度旋钮 |
+| MCP | ✅ | `--mcp` 跑无窗口的 stdio 服务（不需要显示服务器）；`--mcp --with-gui` 则是带窗口的；设置页可一键随界面启动；另可在 `127.0.0.1` 提供 HTTP 端点；暴露 11 个工具（含 `ocr_image` 与 `ai_analyze`） |
+| AI 解读 | ✅ | 截图后一键问视觉模型「这是什么 / 下一步做什么」：覆盖层工具栏（带追问）+ 首页 Action Bar + 全局热键 `Ctrl+Shift+I` + `pinsight ai` + MCP `ai_analyze`；三种协议：OpenAI 兼容（OpenAI、DeepSeek、xAI Grok、OpenRouter、通义千问 VL、GLM-4V、Kimi、SiliconFlow、本地 Ollama / LM Studio）、Anthropic Claude、Google Gemini；设置页有预设、协议、连接测试与超时/尺寸/长度旋钮 |
 | 主题 | ✅ | 跟随系统 / 浅色 / 深色，6 种强调色，即时生效 |
 | 多语言 | ✅ | 简体中文、繁體中文、English、日本語、한국어、Français、Deutsch |
 | 字体 | ✅ | 自动匹配系统语言字体，或指定无衬线 / 衬线 / 等宽 / 自定义字体文件；界面字号 8–16 pt 分段可选（默认 9 pt） |
@@ -356,16 +356,18 @@ PINSIGHT_UPX_ONLY=1 python tools/_repackage_portable.py    # 只出 UPX 版
 
 ### 启动
 
-MCP 服务与 GUI 在同一个进程中运行，两种传输方式都支持：
-
-**stdio**（默认，客户端拉起进程）：
+`--mcp` 跑的是**独立的 stdio 服务**——没有窗口、没有事件循环、不需要显示服务器，所以无头机器（CI、服务器、ssh 会话）上的 MCP 客户端可以直接拉起它：
 
 ```powershell
 .\target\release\pinsight.exe --mcp
 ```
 
-或者打开 **设置 → AI → 随界面启动 MCP（--mcp）**，这样 PinSight 正常启动时也会监听 stdio，
-AI 客户端里的 `command` 就不用再写 `args`。
+另外两种形态：
+
+- `pinsight --mcp --with-gui`——窗口 **和** stdio 服务在同一个进程里，需要窗口的工具（`capture_screenshot`、`pin_image`、`get_status` 等）才能通过 stdio 用。
+- **设置 → AI → 随界面启动 stdio 服务**（`mcp_enabled`）——不用传参数，AI 客户端正常启动 PinSight 就能拿到工具。
+
+走 stdio 时，需要窗口的工具得有 GUI：没有就立刻返回一句说明（不会干等到回复超时）。
 
 **本机 HTTP**（客户端不方便拉起子进程时用）：
 
@@ -423,7 +425,7 @@ AI 客户端里的 `command` 就不用再写 `args`。
 | `stop_recording` | — | 停止并返回文件路径 |
 | `long_screenshot` | `monitor_id?`, `x?`, `y?`, `width?`, `height?`, `max_height?` | 滚动截长图并保存 |
 | `ocr_image` | `path` 或 `base64` | 离线 OCR，返回整段文字与每个词的包围盒 |
-| `ai_analyze` | `path` 或 `base64`, `prompt?`, `ocr_text?` | 用设置里配好的视觉模型解读图片（`prompt` 留空则用默认指令） |
+| `ai_analyze` | `path` 或 `base64`, `prompt?`, `ocr_text?`, `model?`, `provider?` | 用设置里配好的视觉模型解读图片（`prompt` 留空则用默认指令；`provider` 可选 `openai` / `anthropic` / `google`） |
 | `get_status` | — | 版本、贴图数、录制状态、输出目录 |
 
 `ai_analyze` 的端点 / 密钥 / 模型都来自 PinSight 自己的 AI 设置，客户端不需要持有 API key。
@@ -445,15 +447,20 @@ MCP 的坐标使用**物理像素**。多显示器、混合缩放时，建议先
 
 ## AI 解读
 
-截图之后直接问模型这是什么东西，比人眼扫一遍更快。PinSight 的 AI 能力走**任何 OpenAI 兼容的
-`/chat/completions` 视觉端点**，不绑定厂商，也不引入 SDK：
+截图之后直接问模型这是什么东西，比人眼扫一遍更快。PinSight 支持**三种接口协议**，你用哪个厂商的模型都能接，不绑定任何一家，也不引入 SDK：
 
-- **设置 → AI**：开关、服务商预设（OpenAI / OpenRouter / 通义千问 VL / GLM-4V / Ollama / 自定义）、
-  API 地址、密钥、模型、指令、回答长度、图片最长边、超时、是否附带 OCR 文字，以及「测试连接」。
-- **覆盖层工具栏**：`AI 解读` pill，和 OCR / 翻译并排；没配置时是禁用态并说明原因，不会点了没反应。
+| 协议 | 端点 | 请求方式 |
+| --- | --- | --- |
+| `openai` | OpenAI、**DeepSeek**、**xAI Grok**、OpenRouter、通义千问 VL、GLM-4V、Kimi、SiliconFlow、Ollama / LM Studio | `POST {base}/chat/completions`，`Authorization: Bearer` |
+| `anthropic` | **Claude** | `POST {base}/messages`，`x-api-key` + `anthropic-version` |
+| `google` | **Gemini** | `POST {base}/models/{model}:generateContent?key=…` |
+
+- **设置 → AI**：开关、**服务商**下拉（OpenAI / Anthropic Claude / Google Gemini / xAI Grok / DeepSeek / OpenRouter / Qwen-VL / GLM-4V / Kimi / SiliconFlow / Ollama / 自定义）、单独的**协议**行（手填网关时用）、API 地址、密钥、模型、指令、回答长度、图片最长边、超时、是否附带 OCR 文字，以及「测试连接」。
+- **覆盖层工具栏**：`AI 解读` pill，和 OCR / 翻译并排；没配置时是禁用态并说明原因，不会点了没反应。答案面板会显示是哪个模型答的、问的是什么，并带一个**追问输入框**，可以就同一块选区继续问「这个报错什么意思」。
 - **首页 Action Bar**：最近截图的 `AI 解读`，一点即打开编辑器并立刻开始分析。
-- **命令行**：`pinsight ai <图片> --prompt "..."`，无窗口可用，方便脚本化。
-- **MCP**：`ai_analyze` 工具，客户端传图片（+ 可选 `prompt` / `ocr_text`），端点与密钥用 PinSight 自己的配置。
+- **全局热键** `Ctrl+Shift+I`：不开窗口，直接让模型解读最近一次截图。
+- **命令行**：`pinsight ai <图片> --prompt "..." [--model M] [--provider openai|anthropic|google]`，无窗口可用，方便脚本化。
+- **MCP**：`ai_analyze` 工具，客户端传图片（+ 可选 `prompt` / `ocr_text` / `model` / `provider`），端点与密钥用 PinSight 自己的配置。
 
 配置示例：
 
@@ -461,9 +468,10 @@ MCP 的坐标使用**物理像素**。多显示器、混合缩放时，建议先
 {
   "ai": {
     "enabled": true,
-    "base_url": "https://api.openai.com/v1",
-    "api_key": "sk-...",
-    "model": "gpt-4o-mini",
+    "provider": "anthropic",
+    "base_url": "https://api.anthropic.com/v1",
+    "api_key": "sk-ant-...",
+    "model": "claude-sonnet-4-5",
     "prompt": "",
     "max_tokens": 512,
     "max_side": 1280,
@@ -475,6 +483,7 @@ MCP 的坐标使用**物理像素**。多显示器、混合缩放时，建议先
 
 要点：
 
+- **协议跟着服务商走**：选了 Claude 或 Gemini 那一行，协议会自动切到 Anthropic / Gemini，密钥不会再发到 `/chat/completions`。手填的地址如果没动过下拉，会按域名猜（`api.anthropic.com` → Anthropic，`generativelanguage.googleapis.com` → Gemini）。
 - **本机端点不需要密钥**：`base_url` 指向 `127.0.0.1` / `localhost` 时（Ollama、LM Studio），
   `api_key` 留空即可。
 - **图片先缩放再上传**：`max_side` 是上传前的最长边（默认 1280），4K 截图会等比缩到该尺寸；
@@ -485,6 +494,52 @@ MCP 的坐标使用**物理像素**。多显示器、混合缩放时，建议先
   "描述画面并给出最多 3 条可执行的下一步"。
 - 错误分档可读：未配置 / 地址无效 / 缺密钥 / 网络不可达 / 端点返回异常 / 图片准备失败，
   UI 上逐条给出本地化说明，MCP 与 CLI 则返回 `TAG: 详情`。
+
+---
+
+## Docker：只在服务端跑的 MCP
+
+桌面端的核心能力天生是桌面专属的：截屏、贴图、录屏、全局热键、托盘，在容器里都没有意义；而这个项目的前提就是原生构建、不带 WebView。所以 Docker 镜像里装的是 **MCP 服务端 + 离线 OCR 引擎 + 视觉模型客户端**——PinSight 里真正不需要窗口的那部分。
+
+```bash
+docker build -t pinsight-mcp .
+
+docker run -d --name pinsight-mcp \
+  -p 127.0.0.1:8712:8712 \
+  -v pinsight-config:/root/.config/PinSight \
+  -v pinsight-shots:/data/shots \
+  pinsight-mcp
+```
+
+然后把任意 MCP 客户端指向 `http://127.0.0.1:8712/mcp`（streamable HTTP），或者手动确认一下：
+
+```bash
+curl http://127.0.0.1:8712/health
+# {"endpoint":"/mcp","requests":0,"server":"pinsight","transport":"http","version":"0.1.4"}
+```
+
+容器里能用：`ocr_image`（Tesseract，带英文 + 中文 + 日文语言包）、`ai_analyze`（三种协议都行，密钥写在卷里的 `config.json`，不进镜像）、`long_screenshot`。不能用：`capture_screenshot`、`capture_region`、`pin_image`、`list_pins`、`close_pin`、`start_recording`、`stop_recording`、`get_status`——这些会立刻返回「需要窗口」的说明，而不是干等到超时。
+
+AI 端点只需要在配置卷上设一次：
+
+```bash
+docker exec -i pinsight-mcp sh -c 'cat > $PINSIGHT_CONFIG_DIR/config.json' <<'JSON'
+{
+  "save_dir": "/data/shots",
+  "mcp_http_enabled": true,
+  "mcp_http_port": 8712,
+  "ai": {
+    "enabled": true,
+    "provider": "google",
+    "base_url": "https://generativelanguage.googleapis.com/v1beta",
+    "api_key": "AIza...",
+    "model": "gemini-2.5-flash"
+  }
+}
+JSON
+```
+
+监听只绑容器内的 `127.0.0.1`，从宿主机访问需要显式 `-p 127.0.0.1:8712:8712`，不对外暴露。`HEALTHCHECK` 跑的是 `pinsight healthcheck`，会探 `/health` 并确认应答的确实是 PinSight。
 
 ---
 
@@ -511,7 +566,8 @@ MCP 的坐标使用**物理像素**。多显示器、混合缩放时，建议先
     "toggle_pins": "Ctrl+Shift+H",
     "repeat_capture": "Ctrl+Shift+P",
     "pick_color": "Ctrl+Shift+K",
-    "capture_control": "Ctrl+Shift+J"
+    "capture_control": "Ctrl+Shift+J",
+    "ai_last": "Ctrl+Shift+I"
   },
   "save_dir": "C:\\Users\\you\\Pictures\\PinSight",
   "name_template": "PinSight_$yyyy-MM-dd_HH-mm-ss$",
@@ -545,7 +601,7 @@ MCP 的坐标使用**物理像素**。多显示器、混合缩放时，建议先
 - `translate`：OCR 翻译服务商（`google` / `deepl` / 自定义端点），用于 OCR 面板的翻译按钮。
 - `app_keys`：覆盖层内每个快捷键，以文本形式存储（`"V"`、`"Ctrl+Z"`），可直接输入修改。
 - `pin_restore_limit`：重启后恢复的贴图数量上限（贴图通过恢复清单持久化）。
-- `mcp_enabled`：是否随界面一起启动 MCP stdio 服务（等价于总是带 `--mcp`）；`--mcp` 仍然有效。
+- `mcp_enabled`：是否随界面一起启动 MCP stdio 服务（等价于总是带 `--mcp --with-gui`）；单独 `--mcp` 跑的是无窗口的 stdio 服务。
 - `mcp_http_enabled` / `mcp_http_port`：在本机 `127.0.0.1` 提供 HTTP MCP 端点，默认端口 8712；仅回环地址，不对外暴露。
 - `ai`：视觉模型设置，见下方「AI 解读」。
 - `theme`：`system` / `light` / `dark`。
@@ -668,7 +724,7 @@ PinSight/
 │   ├── upload_presets.rs             # 上传服务商预置
 │   ├── update.rs                     # 更新检查 / 下载
 │   ├── hdr.rs                        # HDR 高级色彩检测与修正
-│   ├── ai.rs                         # OpenAI 兼容视觉模型客户端（AI 解读）
+│   ├── ai.rs                         # 视觉模型客户端：OpenAI 兼容 / Claude / Gemini
 │   ├── mcp.rs                        # 手写 MCP stdio + HTTP server + 11 个工具定义
 │   ├── config.rs                     # JSON 配置读写、便携模式路径解析
 │   └── util.rs                       # 时间戳、PNG、剪贴板、路径工具
@@ -796,7 +852,7 @@ python scripts\measure.py 6
 - [x] 滚动条感知的长截图；固定表头裁剪（另支持横向）
 - [x] 控件级智能截图（`Ctrl+Shift+J`，自动吸附光标下的 UI 控件）
 - [x] MCP 工具 `ocr_image`（复用本地 OCR 引擎）
-- [x] AI 解读（OpenAI 兼容视觉端点；设置页 + 覆盖层 + 首页 + CLI + MCP `ai_analyze`）
+- [x] AI 解读（OpenAI 兼容 / Anthropic Claude / Google Gemini 三种协议；设置页 + 覆盖层追问 + 首页 + 全局热键 + CLI + MCP `ai_analyze`）
 - [x] MCP 本机 HTTP 端点（`127.0.0.1`）+ 随界面自动启动 stdio
 - [x] 语音便签点击播放（双击语音贴图，或右键菜单）
 - [x] 贴图旋转、阴影、吸附对齐（网格 + 屏幕边缘）
@@ -822,7 +878,10 @@ cargo fmt --all
 cargo clippy --all-targets
 cargo test
 cargo build --release
+python tools/smoke_test.py   # 进程级冒烟测试，无窗口
 ```
+
+`tools/smoke_test.py` 会跑构建出来的二进制，检查单测覆盖不到的部分：两种 MCP 传输（无显示环境的 `--mcp` stdio，以及 `mcp-http`）、三种 AI 协议对着本地 mock 端点（各自请求头、路径、查询串与响应解析）、CLI，以及 Docker 镜像用的 `healthcheck`。不需要显示屏也不需要联网，两条 CI 流水线都会跑它。
 
 单元测试覆盖：
 

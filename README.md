@@ -87,7 +87,7 @@ PinSight is still iterating quickly: edge cases of scrolling long capture (fixed
 | Custom background | ✅ | Main-window background image with Gaussian blur, dimming veil and cover/contain/stretch fitting |
 | Run at startup | ✅ | Windows registry / Linux `.desktop` / macOS LaunchAgent, one toggle in settings |
 | Portable mode | ✅ | `--portable` or a `pinsight.portable` marker file: config and captures stay inside the install folder |
-| MCP | ✅ | `--mcp` starts `--mcp` starts the stdio server; Settings → AI can also start it with the GUI, and a loopback HTTP endpoint is available. 11 tools, including OCR and AI analysis |
+| MCP | ✅ | `--mcp` runs the stdio server headless (no window, no display server); `--mcp --with-gui` plus that with the window; Settings → AI can also start it with the GUI, and a loopback HTTP endpoint is available. 11 tools, including OCR and AI analysis |
 | Themes | ✅ | System / light / dark, 6 accent colours, instant |
 | Languages | ✅ | 简体中文，繁體中文，English，日本語，한국어，Français，Deutsch |
 | Fonts | ✅ | Auto-matched per UI language, or sans/serif/mono/custom font file; UI font size 8–16 pt steps (default 9 pt) |
@@ -312,13 +312,24 @@ Text annotation (`T`): click for an inline editor; `Enter` places, `Esc` cancels
 
 ### Start
 
-The MCP server runs in the same process as the GUI over **stdio**:
+`--mcp` runs the **stdio server on its own** — no window, no event loop, no display server, so an
+MCP client on a headless box (CI, a server, an ssh session) can launch it:
 
 ```powershell
 .\target\release\pinsight.exe --mcp
 ```
 
 Logs go to stderr; stdout carries only JSON-RPC, as the MCP stdio convention requires.
+
+Two other shapes:
+
+- `pinsight --mcp --with-gui` — the window **and** the stdio server in one process, so the
+  window-backed tools (`capture_screenshot`, `pin_image`, `get_status`, …) work over stdio.
+- Settings → AI → **Start the stdio server with the GUI** (`mcp_enabled`) — the same thing without
+  having to pass a flag, so a client that launches PinSight normally gets the tools.
+
+Over stdio the window-backed tools need the GUI: without it they fail at once with a message that
+says so (they do not hang out a reply timeout).
 
 ### Claude Desktop
 
@@ -363,7 +374,7 @@ Edit `claude_desktop_config.json`:
 | `stop_recording` | — | Stop and return the file path |
 | `long_screenshot` | `monitor_id?`, `x?`, `y?`, `width?`, `height?`, `max_height?` | Scrolling long capture, saved to disk |
 | `ocr_image` | `path` or `base64` | Offline OCR: full text plus a bounding box per word |
-| `ai_analyze` | `path` or `base64`, `prompt?`, `ocr_text?` | Analyse the image with the vision model configured in Settings → AI |
+| `ai_analyze` | `path` or `base64`, `prompt?`, `ocr_text?`, `model?`, `provider?` | Analyse the image with the vision model configured in Settings → AI (`provider` = `openai` / `anthropic` / `google`) |
 | `get_status` | — | Version, pin count, recording state, output directory |
 
 `ai_analyze` takes the endpoint, key and model from PinSight's own AI settings, so a client never
@@ -386,18 +397,29 @@ MCP coordinates are **physical pixels**. On mixed-DPI multi-monitor setups, conf
 ## AI analysis
 
 After a capture, asking a model what you are looking at is often faster than scanning it yourself.
-PinSight's AI path talks to **any OpenAI-compatible `/chat/completions` vision endpoint** — no
-vendor lock-in, no SDK:
+PinSight speaks **three wire protocols**, so the model you already pay for works — no vendor lock-in
+and no SDK:
 
-- **Settings → AI**: enable toggle, provider presets (OpenAI / OpenRouter / Qwen-VL / GLM-4V /
-  Ollama / custom), base URL, API key, model, instruction, answer length, image longest side,
-  timeout, whether to attach OCR text, and a **Test connection** button.
+| Protocol | Endpoints | How it is reached |
+| --- | --- | --- |
+| `openai` | OpenAI, **DeepSeek**, **xAI Grok**, OpenRouter, Qwen-VL, GLM-4V, Kimi, SiliconFlow, Ollama / LM Studio | `POST {base}/chat/completions`, `Authorization: Bearer` |
+| `anthropic` | **Claude** | `POST {base}/messages`, `x-api-key` + `anthropic-version` |
+| `google` | **Gemini** | `POST {base}/models/{model}:generateContent?key=…` |
+
+- **Settings → AI**: enable toggle, **Provider** dropdown (OpenAI / Anthropic Claude / Google
+  Gemini / xAI Grok / DeepSeek / OpenRouter / Qwen-VL / GLM-4V / Kimi / SiliconFlow / Ollama /
+  Custom), a separate **Protocol** row for a hand-typed gateway, base URL, API key, model,
+  instruction, answer length, image longest side, timeout, whether to attach OCR text, and a
+  **Test connection** button.
 - **Overlay toolbar**: an `AI` pill next to OCR / Translate. Unconfigured it is dimmed and explains
-  why on hover — never a dead click.
+  why on hover — never a dead click. The answer panel shows which model answered, what was asked,
+  and has a **follow-up field** so you can ask "what is the error?" about the same crop.
 - **Home Action Bar**: `AI` on the last capture — one click opens the editor and starts the analysis.
-- **CLI**: `pinsight ai <image> --prompt "..."`, windowless, so it can be scripted.
+- **Global hotkey** `Ctrl+Shift+I`: ask the model about the last capture without opening the window.
+- **CLI**: `pinsight ai <image> --prompt "..." [--model M] [--provider openai|anthropic|google]`,
+  windowless, so it can be scripted.
 - **MCP**: the `ai_analyze` tool — the client passes the image (plus optional `prompt` /
-  `ocr_text`) and PinSight supplies endpoint and key.
+  `ocr_text` / `model` / `provider`) and PinSight supplies endpoint and key.
 
 Example config:
 
@@ -405,9 +427,10 @@ Example config:
 {
   "ai": {
     "enabled": true,
-    "base_url": "https://api.openai.com/v1",
-    "api_key": "sk-...",
-    "model": "gpt-4o-mini",
+    "provider": "anthropic",
+    "base_url": "https://api.anthropic.com/v1",
+    "api_key": "sk-ant-...",
+    "model": "claude-sonnet-4-5",
     "prompt": "",
     "max_tokens": 512,
     "max_side": 1280,
@@ -419,6 +442,9 @@ Example config:
 
 Notes:
 
+- **The protocol follows the provider**: picking a Claude or Gemini row sets its protocol, so the
+  key is never sent to `/chat/completions`. A hand-typed URL with no dropdown choice is guessed
+  from the host (`api.anthropic.com` → Anthropic, `generativelanguage.googleapis.com` → Gemini).
 - **Local endpoints need no key**: when `base_url` points at `127.0.0.1` / `localhost` (Ollama,
   LM Studio) an empty `api_key` is fine.
 - **The image is scaled before upload**: `max_side` bounds the longest side (default 1280), so a 4K
@@ -431,6 +457,61 @@ Notes:
 - Readable error classes: not configured / bad URL / missing key / network unreachable / unexpected
   response / image preparation failed — each localised in the UI and reported as `TAG: detail` by
   the CLI and MCP.
+
+---
+
+## Docker: the MCP server, headless
+
+The desktop app is desktop-only by design: capture, pins, recording, global hotkeys and the tray
+have no meaning inside a container, and the project's whole premise is a native build with no
+WebView. So the Docker image ships **the MCP server plus the offline OCR engine and the vision
+client** — the part of PinSight that genuinely works without a window.
+
+```bash
+docker build -t pinsight-mcp .
+
+docker run -d --name pinsight-mcp \
+  -p 127.0.0.1:8712:8712 \
+  -v pinsight-config:/root/.config/PinSight \
+  -v pinsight-shots:/data/shots \
+  pinsight-mcp
+```
+
+Then point any MCP client at `http://127.0.0.1:8712/mcp` (streamable HTTP), or check it by hand:
+
+```bash
+curl http://127.0.0.1:8712/health
+# {"endpoint":"/mcp","requests":0,"server":"pinsight","transport":"http","version":"0.1.4"}
+```
+
+What works in the container: `ocr_image` (Tesseract with English + Chinese + Japanese packs),
+`ai_analyze` (all three protocols — the key goes in the volume's `config.json`, not the image) and
+`long_screenshot`. What does not: `capture_screenshot`, `capture_region`, `pin_image`, `list_pins`,
+`close_pin`, `start_recording`, `stop_recording`, `get_status` — these fail at once with a message
+that says they need the window, rather than hanging out a reply timeout.
+
+Set the AI endpoint once, on the config volume:
+
+```bash
+docker exec -i pinsight-mcp sh -c 'cat > $PINSIGHT_CONFIG_DIR/config.json' <<'JSON'
+{
+  "save_dir": "/data/shots",
+  "mcp_http_enabled": true,
+  "mcp_http_port": 8712,
+  "ai": {
+    "enabled": true,
+    "provider": "google",
+    "base_url": "https://generativelanguage.googleapis.com/v1beta",
+    "api_key": "AIza...",
+    "model": "gemini-2.5-flash"
+  }
+}
+JSON
+```
+
+The listener binds `127.0.0.1` inside the container — reaching it from the host is an explicit
+`-p 127.0.0.1:8712:8712`; nothing is exposed to the network. `HEALTHCHECK` runs
+`pinsight healthcheck`, which probes `/health` and checks that the answer really is PinSight.
 
 ---
 
@@ -456,7 +537,8 @@ The full default config is [`config.example.json`](config.example.json) — 121 
     "toggle_pins": "Ctrl+Shift+H",
     "repeat_capture": "Ctrl+Shift+P",
     "pick_color": "Ctrl+Shift+K",
-    "capture_control": "Ctrl+Shift+J"
+    "capture_control": "Ctrl+Shift+J",
+    "ai_last": "Ctrl+Shift+I"
   },
   "save_dir": "C:\\Users\\you\\Pictures\\PinSight",
   "name_template": "PinSight_$yyyy-MM-dd_HH-mm-ss$",
@@ -490,7 +572,7 @@ Selected fields (all live in `config.example.json` with comments-free defaults):
 - `translate`: OCR translation provider (`google` / `deepl` / custom endpoint) used by the OCR panel's translate button.
 - `app_keys`: every overlay shortcut as text (`"V"`, `"Ctrl+Z"`), re-typeable without recording.
 - `pin_restore_limit`: how many pins are re-opened after a restart (pins persist via the restore manifest).
-- `mcp_enabled`: also start the MCP stdio server with the GUI (equivalent to always passing `--mcp`); `--mcp` still works.
+- `mcp_enabled`: also start the MCP stdio server with the GUI (equivalent to always passing `--mcp --with-gui`); `--mcp` on its own runs the server headless.
 - `mcp_http_enabled` / `mcp_http_port`: serve the same tools over HTTP on `127.0.0.1` (default port 8712); loopback only.
 - `ai`: vision-model settings — see "AI analysis" below.
 - `theme`: `system` / `light` / `dark`.
@@ -613,7 +695,7 @@ PinSight/
 │   ├── upload_presets.rs             # upload provider presets
 │   ├── update.rs                     # update check / download
 │   ├── hdr.rs                        # HDR high-colour detection and correction
-│   ├── ai.rs                         # OpenAI-compatible vision client (AI analysis)
+│   ├── ai.rs                         # Vision client: OpenAI-compatible / Claude / Gemini
 │   ├── mcp.rs                        # hand-written MCP stdio + HTTP server + 11 tools
 │   ├── config.rs                     # JSON config I/O, portable-mode path resolution
 │   └── util.rs                       # timestamps, PNG, clipboard, path helpers
@@ -721,7 +803,7 @@ Fixed headers, floating buttons, scrollbars and animations can still confuse ove
 - [x] Scrollbar-aware long capture; fixed-header clipping (also horizontal)
 - [x] Control-level smart capture (`Ctrl+Shift+J`, snaps to the UI control under the cursor)
 - [x] MCP tool `ocr_image` (reusing the local OCR engine)
-- [x] AI analysis (OpenAI-compatible vision endpoint; settings + overlay + home + CLI + MCP `ai_analyze`)
+- [x] AI analysis (OpenAI-compatible, Anthropic Claude and Google Gemini; settings + overlay with follow-up + home + hotkey + CLI + MCP `ai_analyze`)
 - [x] Loopback HTTP MCP endpoint (`127.0.0.1`) and starting stdio together with the GUI
 - [x] Voice-note click-to-play (double-click a voice pin, or its menu)
 - [x] Pin rotation, shadow, snap alignment (grid + screen-edge)
@@ -747,7 +829,14 @@ cargo fmt --all
 cargo clippy --all-targets
 cargo test
 cargo build --release
+python tools/smoke_test.py   # process-level smoke test, headless
 ```
+
+`tools/smoke_test.py` runs the built binary and checks what a unit test cannot: the two MCP
+transports (stdio `--mcp` with no display server, and `mcp-http`), the three AI wire protocols
+against a local mock endpoint (headers, path, query string and response parsing for each), the
+CLI, and the `healthcheck` the Docker image uses. It needs no display server and no network, and it
+is part of both CI pipelines.
 
 Unit tests cover:
 
