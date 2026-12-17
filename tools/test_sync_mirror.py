@@ -307,9 +307,38 @@ def test_no_timer(root: str) -> None:
     check("hourly cron" not in ci_yml, "and nothing in ci.yml promises a cron fallback")
 
 
+def test_secret_file_format(root: str) -> None:
+    """The file `.cnb.yml` imports must be flat, unique-key YAML.
+
+    The push stage's `imports` is parsed by the platform before any script
+    runs - a duplicate key there (the usual way to break it is to paste
+    `allow_slugs` twice) fails the stage with `Failed to parse file: ...,
+    duplicated mapping key (4:1)` and no log of the actual push. That reads
+    like a broken pipeline when the fix is one line in the secret repository.
+    This test pins the shape the README tells you to write, and the message
+    below is the one to look for when that stage dies before its script.
+    """
+    print("secret file: flat yaml, one key each, no duplicate keys")
+    readme = open(os.path.join(HERE, "..", "README.md")).read()
+    block = readme.split("file github-sync.yml", 1)[1].split("```", 1)[0]
+    lines = [l for l in block.splitlines() if l.strip() and not l.lstrip().startswith("#")]
+    keys = [l.split(":", 1)[0].strip() for l in lines]
+    check("GITHUB_SYNC_TOKEN" in keys, "README's secret file block sets GITHUB_SYNC_TOKEN")
+    check(len(keys) == len(set(keys)), f"no duplicate key in the documented block ({keys})")
+    check(all(k for k in keys), "every documented line is a `key: value` pair")
+
+    cnb_yml = open(os.path.join(HERE, "..", ".cnb.yml")).read()
+    # Only one stage imports the secret, and it is the push stage: a broken
+    # secret file must not be able to take the pull half down with it.
+    check(cnb_yml.count("pinsight-secrets") == 1, "the secret is imported once in .cnb.yml")
+    check(cnb_yml.index("pinsight-secrets") > cnb_yml.index("pull GitHub main and tags into CNB"),
+          "and only by the stage that pushes to GitHub")
+
+
 def main() -> int:
     for fn in (test_fast_forward, test_merge, test_conflict, test_tags, test_both,
-               test_pipeline_stages, test_token_required, test_code_only, test_no_timer):
+               test_pipeline_stages, test_token_required, test_code_only, test_no_timer,
+               test_secret_file_format):
         with tempfile.TemporaryDirectory(prefix="pinsight-sync-") as root:
             fn(root)
     print("\nall sync tests passed")
