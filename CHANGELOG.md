@@ -6,8 +6,42 @@ All notable changes to PinSight are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Clear the whole gallery, with the same undo bar as a delete.** The gallery
+  had no way to empty itself — the only "clear history" was in the tray menu
+  and it dropped the *in-memory* recent list, not the files. "Clear all" now
+  sits at the far right of the gallery toolbar, takes two presses (the label
+  turns red and says how many will go), and moves the files to the trash so the
+  toast keeps its Undo button for ten seconds. Same rule as deleting a
+  selection: nothing is destroyed outright.
+- **Arrow-key navigation in the gallery.** Photos, Finder and every web gallery
+  let you walk the grid with the arrow keys and open a tile with Enter, and an
+  image viewer that only responded to the mouse was the one thing every
+  keyboard user bumped into. `←/→/↑/↓` move the focus ring (the column count
+  follows the window width), `Enter` opens the focused capture in the editor,
+  the ring is drawn on the tile as an accent outline, and a quiet hint next to
+  the search box names the two keys. The cursor only appears once you press an
+  arrow, so it never steals Enter from a focused field.
+
 ### Changed
 
+- **A dimmed Action Bar pill is now a path to Settings, not a dead end.** OCR,
+  Translate, AI and Upload render disabled when they are not configured, and
+  the only explanation used to be a hover tooltip. Clicking a dimmed pill whose
+  state can be fixed from a settings tab now opens that tab (AI → AI, the rest
+  → Output). OCR on a machine with no engine has no such destination, so that
+  pill stays inert and its tooltip still explains why.
+- **The GIF editor looks like the rest of the app.** It was a bare
+  `egui::Heading` followed by stock `selectable_label` / `DragValue` /
+  `Slider` widgets — the only page not built from the app's own cards and
+  segmented controls. It is now the same card rhythm as Capture and History:
+  page header, section header, `field_row` labels, segmented operation picker,
+  primary button, and the result as a card with a success tick or an error
+  cross plus an "Open" link.
+- **`gif_input` reads "GIF file"** instead of repeating the section title
+  ("Input GIF" appeared twice, once as the card header and once as the row
+  label).
 - **Sync is push-triggered, with no timer at all.** A commit on GitHub reaches
   CNB in seconds: `ci.yml`'s `notify-cnb` job calls the CNB OPENAPI
   (`api_trigger_sync`) at the moment the push lands, and `.cnb.yml` runs the

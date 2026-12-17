@@ -240,7 +240,7 @@ strings! {
     // the app reset to defaults and kept the bad file aside. `{path}` is the
     // location the malformed file was moved to (a `config.json.corrupt-<ts>`).
     cfg_reset { en: "Settings file was corrupt and reset to defaults. Backup kept at {path}", zh: "配置文件已损坏，已恢复为默认设置。原文件已另存为 {path}", tw: "設定檔已損壞，已恢復為預設設定。原檔案已另存為 {path}", ja: "設定ファイルが破損していたため既定値に戻しました。バックアップを {path} に保存しました", ko: "설정 파일이 손상되어 기본값으로 초기화되었습니다. 백업이 {path}에 저장되었습니다", fr: "Le fichier de configuration était corrompu et a été réinitialisé aux valeurs par défaut. Une copie est conservée dans {path}", de: "Die Konfigurationsdatei war beschädigt und wurde auf die Standardwerte zurückgesetzt. Eine Kopie liegt in {path}" }
-    nav_capture { en: "Capture", zh: "截图", tw: "截圖", ja: "キャプチャ", ko: "캡처", fr: "Capturer", de: "Aufnehmen" }
+    nav_capture { en: "Capture", zh: "截图", tw: "截圖", ja: "キャプチャ", ko: "캡처", fr: "Capture", de: "Aufnahme" }
     nav_pins { en: "Pins", zh: "贴图", tw: "貼圖", ja: "ピン", ko: "핀", fr: "Épingles", de: "Angeheftet" }
     nav_history { en: "History", zh: "历史", tw: "歷史", ja: "履歴", ko: "기록", fr: "Historique", de: "Verlauf" }
     history_title { en: "Capture history", zh: "截图历史", tw: "截圖歷史", ja: "キャプチャ履歴", ko: "캡처 기록", fr: "Historique des captures", de: "Aufnahmeverlauf" }
@@ -251,6 +251,7 @@ strings! {
     history_clear_search { en: "Clear search", zh: "清除搜索", tw: "清除搜尋", ja: "検索をクリア", ko: "검색 지우기", fr: "Effacer la recherche", de: "Suche zurücksetzen" }
     drop_not_image { en: "That is not an image PinSight can open", zh: "这不是可以打开的图片", tw: "這不是可以開啟的圖片", ja: "開けないファイルです", ko: "열 수 없는 파일입니다", fr: "Ce fichier n'est pas une image exploitable", de: "Diese Datei kann nicht geöffnet werden" }
     hist_search_short { en: "Search history", zh: "搜索历史", tw: "搜尋歷史", ja: "履歴を検索", ko: "기록 검색", fr: "Rechercher dans l'historique", de: "Verlauf durchsuchen" }
+    hist_keys_hint { en: "Arrow keys browse · Enter opens", zh: "方向键浏览 · 回车打开", tw: "方向鍵瀏覽 · Enter 開啟", ja: "矢印キーで移動 · Enter で開く", ko: "방향키로 이동 · Enter로 열기", fr: "Flèches pour parcourir · Entrée pour ouvrir", de: "Pfeiltasten blättern · Enter öffnet" }
     ctl_window_keys { en: "Window shortcuts", zh: "窗口快捷键", tw: "視窗快速鍵", ja: "ウィンドウのショートカット", ko: "창 단축키", fr: "Raccourcis de la fenêtre", de: "Fenster-Shortcuts" }
     history_empty { en: "No captures yet", zh: "还没有截图", tw: "還沒有截圖", ja: "キャプチャはまだありません", ko: "아직 캡처가 없습니다", fr: "Aucune capture pour l'instant", de: "Noch keine Aufnahmen" }
     history_empty_hint { en: "Take a screenshot and it lands here — searchable by the text inside it.", zh: "截一张图，它就会出现在这里，还能按图片里的文字搜索。", tw: "截一張圖，它就會出現在這裡，還能依圖片裡的文字搜尋。", ja: "撮影するとここに並び、画像内の文字で検索できます。", ko: "캡처하면 여기에 쌓이고, 이미지 속 글자로 검색할 수 있습니다.", fr: "Prenez une capture : elle apparaîtra ici, cherchable par le texte qu'elle contient.", de: "Ein Screenshot landet hier — durchsuchbar über den Text darin." }
@@ -265,6 +266,8 @@ strings! {
     history_rename_title { en: "Rename selected captures", zh: "批量重命名", tw: "批量重新命名", ja: "選択した画像の名前を変更", ko: "선택한 캡처 이름 바꾸기", fr: "Renommer les captures", de: "Ausgewählte Bilder umbenennen" }
     history_rename_hint { en: "Base name — files become base_1, base_2, …", zh: "基础名——文件将变为 基础名_1、_2……", tw: "基礎名——檔案將變為 基礎名_1、_2……", ja: "基本名 — base_1, base_2, … になります", ko: "기본 이름 — base_1, base_2, … 로 저장", fr: "Nom de base — base_1, base_2, …", de: "Basisname — base_1, base_2, …" }
     history_selected { en: "selected", zh: "已选", tw: "已選", ja: "選択中", ko: "선택됨", fr: "sélectionnés", de: "ausgewählt" }
+    hist_clear_all { en: "Clear all", zh: "清空图库", tw: "清空圖庫", ja: "すべて削除", ko: "모두 삭제", fr: "Tout effacer", de: "Alle löschen" }
+    hist_clear_all_confirm { en: "Press again to move all {n} captures to the trash", zh: "再按一次，把 {n} 张截图全部移入回收站", tw: "再按一次，把 {n} 張截圖全部移入回收站", ja: "もう一度押すと {n} 件すべてをゴミ箱へ移動", ko: "한 번 더 누르면 {n}개를 모두 휴지통으로 이동", fr: "Appuyez encore pour déplacer {n} captures à la corbeille", de: "Erneut drücken, um alle {n} in den Papierkorb zu verschieben" }
     history_delete_sel { en: "Delete selected", zh: "删除所选", tw: "刪除所選", ja: "選択を削除", ko: "선택 항목 삭제", fr: "Supprimer la sélection", de: "Auswahl löschen" }
     history_delete_confirm { en: "Press again to delete for good", zh: "再按一次确认删除", tw: "再按一次確認刪除", ja: "もう一度押すと完全に削除", ko: "한 번 더 누르면 완전히 삭제", fr: "Appuyez encore pour supprimer", de: "Erneut drücken zum Löschen" }
     history_deleted { en: "deleted", zh: "张已删除", tw: "張已刪除", ja: "件を削除しました", ko: "개 삭제됨", fr: "supprimés", de: "gelöscht" }
@@ -999,7 +1002,7 @@ strings! {
     nav_gif { en: "GIF", zh: "GIF", tw: "GIF", ja: "GIF", ko: "GIF", fr: "GIF", de: "GIF" }
     gif_title { en: "GIF editor", zh: "GIF 编辑", tw: "GIF 編輯", ja: "GIF 編集", ko: "GIF 편집", fr: "Éditeur GIF", de: "GIF-Editor" }
     gif_subtitle { en: "Trim, crop, add text, or convert to MP4.", zh: "裁剪片段、裁切画面、加文字，或转为 MP4。", tw: "剪裁片段、裁切畫面、加文字，或轉為 MP4。", ja: "切り取り・クロップ・文字追加、または MP4 変換。", ko: "자르기·크롭·텍스트 추가 또는 MP4 변환.", fr: "Découper, recadrer, ajouter du texte ou convertir en MP4.", de: "Zuschneiden, croppen, Text hinzufügen oder zu MP4." }
-    gif_input { en: "Input GIF", zh: "输入 GIF", tw: "輸入 GIF", ja: "入力 GIF", ko: "입력 GIF", fr: "GIF source", de: "Eingabe-GIF" }
+    gif_input { en: "GIF file", zh: "GIF 文件", tw: "GIF 檔案", ja: "GIF ファイル", ko: "GIF 파일", fr: "Fichier GIF", de: "GIF-Datei" }
     gif_choose { en: "Choose…", zh: "选择…", tw: "選擇…", ja: "選択…", ko: "선택…", fr: "Choisir…", de: "Wählen…" }
     gif_operation { en: "Operation", zh: "操作", tw: "操作", ja: "操作", ko: "작업", fr: "Opération", de: "Vorgang" }
     gif_op_trim { en: "Trim (keep frames)", zh: "裁剪片段", tw: "裁剪片段", ja: "トリミング", ko: "자르기", fr: "Découper", de: "Zuschneiden" }

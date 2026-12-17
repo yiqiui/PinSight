@@ -101,6 +101,50 @@ enum HistoryBucket {
     Older,
 }
 
+/// Where the gallery's keyboard cursor lands after an arrow press.
+///
+/// `focus` is the index of the tile the cursor was on (`None` = the user has
+/// not pressed an arrow yet), `len` the number of tiles currently shown and
+/// `columns` how many fit in a row at the current window width. The result is
+/// always a valid index into that list — a shrink (delete, search) can make
+/// the old one point past the end.
+///
+/// Pulled out of the draw loop so the arithmetic is testable without a window:
+/// `↑`/`↓` move by a whole row, `←`/`→` by one, and the first press lands on
+/// the newest capture (index 0), which is where the eye already is.
+fn grid_focus(
+    focus: Option<usize>,
+    len: usize,
+    columns: usize,
+    left: bool,
+    right: bool,
+    up: bool,
+    down: bool,
+) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    let columns = columns.max(1) as isize;
+    // No cursor yet: the first arrow press just lands on the newest capture
+    // without also stepping off it, so Enter immediately opens what the user
+    // is looking at.
+    let Some(at) = focus.map(|i| i as isize) else {
+        return 0;
+    };
+    let next = if left {
+        at - 1
+    } else if right {
+        at + 1
+    } else if up {
+        at - columns
+    } else if down {
+        at + columns
+    } else {
+        at
+    };
+    next.clamp(0, len as isize - 1) as usize
+}
+
 /// Bucket a capture by local calendar day, so a capture taken at 23:59 and one
 /// at 00:01 land under different headers instead of both reading "today".
 ///
@@ -462,6 +506,11 @@ pub struct PinSightApp {
     /// arms it, the second (within the same selection) actually deletes. Reset
     /// whenever the selection changes so it can never delete stale ticks.
     history_delete_armed: bool,
+    /// Two-step guard for "clear the whole gallery". Same rule as
+    /// [`Self::history_delete_armed`] but for every capture in the folder:
+    /// clearing a screenshot archive is the single most destructive thing the
+    /// app can do, so it never happens on one press.
+    history_clear_armed: bool,
     /// Draft base name for the batch-rename dialog (None = dialog closed).
     history_rename: Option<String>,
     /// Gallery search box + the background OCR index backing it (#132).
@@ -470,6 +519,14 @@ pub struct PinSightApp {
     /// search box keyboard focus, because the box does not exist yet when the
     /// key is pressed (the History page has to be drawn first).
     focus_history_search: bool,
+    /// Which gallery tile the keyboard is on, as an index into the filtered
+    /// list (0 = the newest capture). `None` = no keyboard focus in the grid.
+    ///
+    /// Photos, Finder and every web gallery let you arrow through the grid;
+    /// before this, PinSight's gallery could only be navigated with the mouse.
+    /// `None` is important: without it the keyboard cursor would appear on
+    /// every visit and steal the Enter key from whatever else is focused.
+    history_focus: Option<usize>,
     /// Latest inner size of the main window, sampled each frame so `on_exit`
     /// can persist it without asking the context anything after teardown.
     last_window_size: Option<[f32; 2]>,
@@ -728,12 +785,14 @@ impl PinSightApp {
             history_scan: None,
             history_selection: Default::default(),
             history_delete_armed: false,
+            history_clear_armed: false,
             history_rename: None,
             history_search: HistorySearch {
                 query: String::new(),
                 index: crate::ocr_text::OcrSearch::new(),
             },
             focus_history_search: false,
+            history_focus: None,
             last_window_size: None,
             pending_mcp: None,
             long_job: None,
@@ -3238,203 +3297,262 @@ impl PinSightApp {
     /// thread and report the result on the same page.
     fn gif_page(&mut self, ui: &mut egui::Ui, p: &Palette) {
         let t = self.tr.tr;
-        let ed = &mut self.gif_editor;
-        ui.heading(t.gif_title);
-        ui.label(t.gif_subtitle);
-        ui.add_space(10.0);
+        self.page_header(ui, p, t.gif_title, t.gif_subtitle);
 
-        // Input GIF.
-        ui.horizontal(|ui| {
-            ui.label(t.gif_input);
-            ui.text_edit_singleline(&mut ed.input);
-            if ui.button(t.gif_choose).clicked() {
-                if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("GIF", &["gif"])
-                    .pick_file()
+        // Same card rhythm as Capture / History: one card per job, labels on
+        // the left and controls on the right. The page used to be a bare
+        // `egui::Heading` followed by default-styled widgets, which read as a
+        // developer form dropped into a finished app.
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let mut run = false;
                 {
-                    ed.input = path.to_string_lossy().to_string();
-                    if ed.output.is_empty() {
-                        let mut o = path.clone();
-                        let stem = o
-                            .file_stem()
-                            .unwrap_or_default()
-                            .to_string_lossy()
-                            .to_string();
-                        o.set_file_name(format!("{stem}-out"));
-                        o.set_extension("gif");
-                        ed.output = o.to_string_lossy().to_string();
-                    }
-                }
-            }
-        });
+                    let ed = &mut self.gif_editor;
 
-        ui.add_space(6.0);
-        ui.label(t.gif_operation);
-        ui.horizontal_wrapped(|ui| {
-            let ops = [t.gif_op_trim, t.gif_op_crop, t.gif_op_text, t.gif_op_mp4];
-            for (i, label) in ops.iter().enumerate() {
-                if ui.selectable_label(ed.op as usize == i, *label).clicked() {
-                    ed.op = i as u8;
-                }
-            }
-        });
+                    ui::card(ui, p, |ui| {
+                        ui::section_header(ui, p, Icon::Film, t.gif_input);
+                        ui.add_space(8.0);
 
-        ui.add_space(6.0);
-        match ed.op {
-            0 => {
-                ui.horizontal(|ui| {
-                    ui.label(t.gif_start_frame);
-                    ui.add(egui::DragValue::new(&mut ed.start).range(0..=1_000_000));
-                    ui.label(t.gif_end_frame);
-                    ui.add(egui::DragValue::new(&mut ed.end).range(0..=1_000_000));
-                });
-            }
-            1 => {
-                ui.horizontal(|ui| {
-                    ui.label(t.gif_x);
-                    ui.add(egui::DragValue::new(&mut ed.x).range(0..=100_000));
-                    ui.label(t.gif_y);
-                    ui.add(egui::DragValue::new(&mut ed.y).range(0..=100_000));
-                    ui.label(t.gif_w);
-                    ui.add(egui::DragValue::new(&mut ed.w).range(0..=100_000));
-                    ui.label(t.gif_h);
-                    ui.add(egui::DragValue::new(&mut ed.h).range(0..=100_000));
-                });
-            }
-            2 => {
-                ui.horizontal(|ui| {
-                    ui.label(t.gif_text);
-                    ui.text_edit_singleline(&mut ed.text);
-                });
-                ui.horizontal(|ui| {
-                    ui.label(t.gif_font_size);
-                    ui.add(egui::DragValue::new(&mut ed.font_size).range(4..=200));
-                });
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(t.gif_text_pos);
-                    let poses = [
-                        t.gif_pos_tl,
-                        t.gif_pos_tr,
-                        t.gif_pos_bl,
-                        t.gif_pos_br,
-                        t.gif_pos_c,
-                    ];
-                    for (i, label) in poses.iter().enumerate() {
-                        if ui.selectable_label(ed.pos as usize == i, *label).clicked() {
-                            ed.pos = i as u8;
-                        }
-                    }
-                });
-            }
-            _ => {
-                ui.label(t.gif_needs_ffmpeg);
-            }
-        }
-
-        if ed.op != 3 {
-            ui.horizontal(|ui| {
-                ui.label(t.gif_speed);
-                ui.add(egui::Slider::new(&mut ed.speed, 1..=30));
-            });
-        }
-
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            ui.label(t.gif_output);
-            ui.text_edit_singleline(&mut ed.output);
-        });
-
-        ui.add_space(10.0);
-        let busy = self.gif_rx.is_some();
-        let run_label = if busy { t.gif_running } else { t.gif_run };
-        if ui
-            .add_enabled(!busy, egui::Button::new(run_label))
-            .clicked()
-        {
-            if ed.input.trim().is_empty() {
-                ed.status = Some((t.gif_need_input.to_string(), true));
-            } else {
-                let input = PathBuf::from(ed.input.trim());
-                let output = if ed.output.trim().is_empty() {
-                    let mut o = input.clone();
-                    let stem = o
-                        .file_stem()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .to_string();
-                    o.set_file_name(format!("{stem}-out"));
-                    o.set_extension(if ed.op == 3 { "mp4" } else { "gif" });
-                    o
-                } else {
-                    let mut o = PathBuf::from(ed.output.trim());
-                    if ed.op == 3 {
-                        o.set_extension("mp4");
-                    }
-                    o
-                };
-                if let Some(parent) = output.parent() {
-                    let _ = std::fs::create_dir_all(parent);
-                }
-                let op = ed.op;
-                let start = ed.start as usize;
-                let end = if ed.end == 0 {
-                    None
-                } else {
-                    Some(ed.end as usize)
-                };
-                let (x, y, w, h) = (ed.x, ed.y, ed.w, ed.h);
-                let text = ed.text.clone();
-                let font_size = ed.font_size;
-                let pos = ed.pos;
-                let speed = ed.speed;
-                let (tx, rx) = std::sync::mpsc::channel();
-                std::thread::spawn(move || {
-                    let res = (|| -> anyhow::Result<()> {
-                        match op {
-                            0 => crate::gifedit::trim(&input, &output, start, end, speed)?,
-                            1 => crate::gifedit::crop(&input, &output, x, y, w, h, speed)?,
-                            2 => {
-                                let position = match pos {
-                                    0 => crate::gifedit::TextPos::TopLeft,
-                                    1 => crate::gifedit::TextPos::TopRight,
-                                    2 => crate::gifedit::TextPos::BottomLeft,
-                                    3 => crate::gifedit::TextPos::BottomRight,
-                                    _ => crate::gifedit::TextPos::Center,
-                                };
-                                crate::gifedit::add_text(
-                                    &input,
-                                    &output,
-                                    &crate::gifedit::TextOptions {
-                                        text,
-                                        font_size,
-                                        color: [255, 255, 255],
-                                        position,
-                                    },
-                                    speed,
-                                )?;
+                        // The path box sits next to the Choose button, in the
+                        // order you read it: "which file" → pick it.
+                        ui::field_row_h(ui, p, ui::ROW_HEIGHT, t.gif_input, |ui| {
+                            if ui::button(ui, p, t.gif_choose).clicked() {
+                                if let Some(path) = rfd::FileDialog::new()
+                                    .add_filter("GIF", &["gif"])
+                                    .pick_file()
+                                {
+                                    ed.input = path.to_string_lossy().to_string();
+                                    if ed.output.is_empty() {
+                                        let mut o = path.clone();
+                                        let stem = o
+                                            .file_stem()
+                                            .unwrap_or_default()
+                                            .to_string_lossy()
+                                            .to_string();
+                                        o.set_file_name(format!("{stem}-out"));
+                                        o.set_extension("gif");
+                                        ed.output = o.to_string_lossy().to_string();
+                                    }
+                                }
                             }
-                            _ => crate::gifedit::to_mp4(&input, &output)?,
-                        }
-                        Ok(())
-                    })();
-                    let _ = tx.send(res.map(|_| output).map_err(|e| e.to_string()));
-                });
-                self.gif_rx = Some(rx);
-                ed.status = None;
-            }
-        }
+                            ui.add(egui::TextEdit::singleline(&mut ed.input).desired_width(240.0));
+                        });
 
-        if let Some((msg, is_err)) = &ed.status {
-            let color = if *is_err { p.danger } else { p.accent };
-            ui.add_space(6.0);
-            ui.label(egui::RichText::new(msg.clone()).color(color));
-            if !*is_err && ui.button(t.gif_open).clicked() {
-                let out = PathBuf::from(ed.output.trim());
-                if !out.as_os_str().is_empty() {
-                    crate::util::open_path(&out);
+                        ui::field_row_h(ui, p, ui::ROW_HEIGHT, t.gif_operation, |ui| {
+                            let options = [
+                                (0u8, t.gif_op_trim),
+                                (1, t.gif_op_crop),
+                                (2, t.gif_op_text),
+                                (3, t.gif_op_mp4),
+                            ];
+                            if let Some(op) = ui::segmented(ui, p, ed.op, &options) {
+                                ed.op = op;
+                            }
+                        });
+
+                        ui.add_space(4.0);
+                        match ed.op {
+                            0 => {
+                                ui::field_row(ui, p, t.gif_start_frame, |ui| {
+                                    ui.add(
+                                        egui::DragValue::new(&mut ed.start).range(0..=1_000_000),
+                                    );
+                                });
+                                ui::field_row(ui, p, t.gif_end_frame, |ui| {
+                                    ui.add(egui::DragValue::new(&mut ed.end).range(0..=1_000_000));
+                                });
+                            }
+                            1 => {
+                                ui::field_row(ui, p, t.gif_x, |ui| {
+                                    ui.add(egui::DragValue::new(&mut ed.x).range(0..=100_000));
+                                });
+                                ui::field_row(ui, p, t.gif_y, |ui| {
+                                    ui.add(egui::DragValue::new(&mut ed.y).range(0..=100_000));
+                                });
+                                ui::field_row(ui, p, t.gif_w, |ui| {
+                                    ui.add(egui::DragValue::new(&mut ed.w).range(0..=100_000));
+                                });
+                                ui::field_row(ui, p, t.gif_h, |ui| {
+                                    ui.add(egui::DragValue::new(&mut ed.h).range(0..=100_000));
+                                });
+                            }
+                            2 => {
+                                ui::field_row(ui, p, t.gif_text, |ui| {
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut ed.text)
+                                            .desired_width(260.0),
+                                    );
+                                });
+                                ui::field_row(ui, p, t.gif_font_size, |ui| {
+                                    ui.add(egui::DragValue::new(&mut ed.font_size).range(4..=200));
+                                });
+                                ui::field_row(ui, p, t.gif_text_pos, |ui| {
+                                    let options = [
+                                        (0u8, t.gif_pos_tl),
+                                        (1, t.gif_pos_tr),
+                                        (2, t.gif_pos_bl),
+                                        (3, t.gif_pos_br),
+                                        (4, t.gif_pos_c),
+                                    ];
+                                    if let Some(pos) = ui::segmented(ui, p, ed.pos, &options) {
+                                        ed.pos = pos;
+                                    }
+                                });
+                            }
+                            _ => {
+                                ui::hint_row(ui, p, Icon::Info, t.gif_needs_ffmpeg);
+                            }
+                        }
+
+                        if ed.op != 3 {
+                            ui::field_row(ui, p, t.gif_speed, |ui| {
+                                let mut value = ed.speed as f32;
+                                if ui::slider(ui, p, &mut value, 1.0..=30.0, 0, "").changed() {
+                                    ed.speed = value.round() as i32;
+                                }
+                            });
+                        }
+
+                        ui::field_row(ui, p, t.gif_output, |ui| {
+                            ui.add(egui::TextEdit::singleline(&mut ed.output).desired_width(260.0));
+                        });
+
+                        ui.add_space(10.0);
+                        let busy = self.gif_rx.is_some();
+                        ui.add_enabled_ui(!busy, |ui| {
+                            let label = if busy { t.gif_running } else { t.gif_run };
+                            if ui::primary_button(ui, p, label).clicked() {
+                                run = true;
+                            }
+                        });
+                        if busy {
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                ui.label(
+                                    egui::RichText::new(t.gif_running)
+                                        .size(ui::scaled(ui, 12.0))
+                                        .color(p.text_weak),
+                                );
+                            });
+                        }
+                    });
                 }
-            }
+
+                if run {
+                    self.start_gif_job();
+                }
+
+                if let Some((msg, is_err)) = self.gif_editor.status.clone() {
+                    ui.add_space(10.0);
+                    ui::card(ui, p, |ui| {
+                        let color = if is_err { p.danger } else { p.success };
+                        let icon = if is_err { Icon::Close } else { Icon::Check };
+                        ui.horizontal(|ui| {
+                            let (rect, _) = ui
+                                .allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
+                            ui::paint_icon(ui.painter(), rect, icon, color, 2.0);
+                            ui.label(
+                                egui::RichText::new(msg.clone())
+                                    .size(ui::scaled(ui, 12.5))
+                                    .color(color),
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if !is_err
+                                        && ui::link_button(ui, p, Icon::Folder, t.gif_open)
+                                            .clicked()
+                                    {
+                                        let out = PathBuf::from(self.gif_editor.output.trim());
+                                        if !out.as_os_str().is_empty() {
+                                            crate::util::open_path(&out);
+                                        }
+                                    }
+                                },
+                            );
+                        });
+                    });
+                }
+            });
+    }
+
+    /// Start the GIF edit on a worker thread, then poll it in `poll_gif`.
+    fn start_gif_job(&mut self) {
+        let t = self.tr.tr;
+        let ed = &mut self.gif_editor;
+        if ed.input.trim().is_empty() {
+            ed.status = Some((t.gif_need_input.to_string(), true));
+            return;
         }
+        let input = PathBuf::from(ed.input.trim());
+        let output = if ed.output.trim().is_empty() {
+            let mut o = input.clone();
+            let stem = o
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_string();
+            o.set_file_name(format!("{stem}-out"));
+            o.set_extension(if ed.op == 3 { "mp4" } else { "gif" });
+            o
+        } else {
+            let mut o = PathBuf::from(ed.output.trim());
+            if ed.op == 3 {
+                o.set_extension("mp4");
+            }
+            o
+        };
+        if let Some(parent) = output.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let op = ed.op;
+        let start = ed.start as usize;
+        let end = if ed.end == 0 {
+            None
+        } else {
+            Some(ed.end as usize)
+        };
+        let (x, y, w, h) = (ed.x, ed.y, ed.w, ed.h);
+        let text = ed.text.clone();
+        let font_size = ed.font_size;
+        let pos = ed.pos;
+        let speed = ed.speed;
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let res = (|| -> anyhow::Result<()> {
+                match op {
+                    0 => crate::gifedit::trim(&input, &output, start, end, speed)?,
+                    1 => crate::gifedit::crop(&input, &output, x, y, w, h, speed)?,
+                    2 => {
+                        let position = match pos {
+                            0 => crate::gifedit::TextPos::TopLeft,
+                            1 => crate::gifedit::TextPos::TopRight,
+                            2 => crate::gifedit::TextPos::BottomLeft,
+                            3 => crate::gifedit::TextPos::BottomRight,
+                            _ => crate::gifedit::TextPos::Center,
+                        };
+                        crate::gifedit::add_text(
+                            &input,
+                            &output,
+                            &crate::gifedit::TextOptions {
+                                text,
+                                font_size,
+                                color: [255, 255, 255],
+                                position,
+                            },
+                            speed,
+                        )?;
+                    }
+                    _ => crate::gifedit::to_mp4(&input, &output)?,
+                }
+                Ok(())
+            })();
+            let _ = tx.send(res.map(|_| output).map_err(|e| e.to_string()));
+        });
+        self.gif_rx = Some(rx);
+        self.gif_editor.status = None;
     }
 
     // ---- pin groups ------------------------------------------------------
@@ -5213,6 +5331,15 @@ impl PinSightApp {
             if focus_search {
                 box_response.request_focus();
             }
+            // The arrow-key grid is invisible until you press an arrow, so
+            // the hint sits next to the search box where the eye already is.
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(
+                    egui::RichText::new(t.hist_keys_hint)
+                        .size(ui::scaled(ui, 11.0))
+                        .color(p.text_weak),
+                );
+            });
             if indexing > 0 {
                 let done = files.len().saturating_sub(indexing);
                 let progress = t
@@ -5263,6 +5390,8 @@ impl PinSightApp {
         let mut rename_selected = false;
         let mut arm_delete = false;
         let mut delete_selected = false;
+        let mut arm_clear_all = false;
+        let mut clear_all = false;
 
         // Toolbar: batch actions over the ticked items.
         ui.horizontal(|ui| {
@@ -5315,8 +5444,81 @@ impl PinSightApp {
                         .color(p.text_weak),
                 );
             }
+            // "Clear all" sits at the far right, apart from the batch actions
+            // that only apply to a selection. It is the single most
+            // destructive button in the app, so it carries the same two-step
+            // guard as "delete selected", and the files still only go to the
+            // trash — with the same undo bar.
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let label = if self.history_clear_armed {
+                    format!("{} {}?", t.hist_clear_all, files.len())
+                } else {
+                    t.hist_clear_all.to_string()
+                };
+                if ui::link_button(ui, p, Icon::Trash, &label)
+                    .on_hover_text(if self.history_clear_armed {
+                        t.hist_clear_all_confirm
+                            .replace("{n}", &files.len().to_string())
+                    } else {
+                        t.hist_clear_all.to_string()
+                    })
+                    .clicked()
+                {
+                    if self.history_clear_armed {
+                        clear_all = true;
+                    } else {
+                        arm_clear_all = true;
+                    }
+                }
+                if self.history_clear_armed {
+                    ui.label(
+                        egui::RichText::new(
+                            t.hist_clear_all_confirm
+                                .replace("{n}", &files.len().to_string()),
+                        )
+                        .size(ui::scaled(ui, 11.5))
+                        .color(p.danger),
+                    );
+                }
+            });
         });
         ui.add_space(8.0);
+
+        // ---- keyboard navigation --------------------------------------
+        // Photos, Finder and every web gallery let you arrow through the grid
+        // and open the tile with the keyboard. The cursor only exists once
+        // the user asks for it (an arrow key), so it never appears on its own
+        // and never steals Enter from a focused control.
+        const TILE_W: f32 = 168.0;
+        const TILE_H: f32 = 112.0;
+        const TILE_GAP: f32 = 10.0;
+        let columns =
+            (((ui.available_width() + TILE_GAP) / (TILE_W + TILE_GAP)).floor() as usize).max(1);
+        let grid_len = files.len();
+        // A stale index (the list shrank after a delete or a search) must not
+        // point past the end.
+        let mut focus = self.history_focus.filter(|&i| i < grid_len);
+        let typing = ui.memory(|m| m.focused().is_some());
+        if !typing {
+            let (left, right, up, down, enter) = ui.input(|i| {
+                (
+                    i.key_pressed(egui::Key::ArrowLeft),
+                    i.key_pressed(egui::Key::ArrowRight),
+                    i.key_pressed(egui::Key::ArrowUp),
+                    i.key_pressed(egui::Key::ArrowDown),
+                    i.key_pressed(egui::Key::Enter),
+                )
+            });
+            if left || right || up || down {
+                focus = Some(grid_focus(focus, grid_len, columns, left, right, up, down));
+            }
+            if enter {
+                if let Some(i) = focus {
+                    to_edit = Some(files[i].path.clone());
+                }
+            }
+        }
+        self.history_focus = focus;
 
         // Group the grid by recency, the way Photos and Gmail do: a flat
         // reverse-chronological wall of thumbnails gives no clue where
@@ -5355,9 +5557,23 @@ impl PinSightApp {
                             let Some(tex) = self.history_texture(ui.ctx(), &f.path) else {
                                 continue;
                             };
-                            let size = egui::vec2(168.0, 112.0);
+                            let size = egui::vec2(TILE_W, TILE_H);
                             let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
                             let selected = self.history_selection.contains(&f.path);
+                            // The tile the keyboard is on, drawn the way macOS
+                            // draws a focused item: an accent ring, no wash.
+                            let index = files
+                                .iter()
+                                .position(|x| x.path == f.path)
+                                .unwrap_or(usize::MAX);
+                            if self.history_focus == Some(index) {
+                                ui.painter().rect_stroke(
+                                    rect.expand(2.0),
+                                    10.0,
+                                    egui::Stroke::new(2.0, p.accent),
+                                    egui::StrokeKind::Outside,
+                                );
+                            }
                             ui.painter().image(
                                 tex.id(),
                                 rect,
@@ -5433,10 +5649,12 @@ impl PinSightApp {
         if select_all {
             self.history_selection = files.iter().map(|f| f.path.clone()).collect();
             self.history_delete_armed = false;
+            self.history_clear_armed = false;
         }
         if clear_sel {
             self.history_selection.clear();
             self.history_delete_armed = false;
+            self.history_clear_armed = false;
         }
         if let Some(path) = to_toggle {
             if !self.history_selection.remove(&path) {
@@ -5454,6 +5672,16 @@ impl PinSightApp {
         }
         if arm_delete {
             self.history_delete_armed = true;
+        }
+        if arm_clear_all {
+            self.history_clear_armed = true;
+        }
+        if clear_all {
+            self.history_clear_armed = false;
+            self.history_delete_armed = false;
+            self.history_selection.clear();
+            let paths: Vec<PathBuf> = files.iter().map(|f| f.path.clone()).collect();
+            self.delete_captures(&paths);
         }
         if delete_selected {
             let paths: Vec<PathBuf> = self.history_selection.iter().cloned().collect();
@@ -6314,24 +6542,43 @@ impl PinSightApp {
                 ai_reason: self.ai_blocked_reason(),
             };
             if let Some(action) = ui::action_bar(ui, p, &state, t) {
-                match action {
-                    ui::Action::Copy => self.copy_last(),
-                    ui::Action::Save => self.save_last(),
-                    ui::Action::Pin => {
-                        let image = (*image).clone();
-                        self.add_pin(image, None);
-                        self.toast(self.tr.tr.pinned, false);
+                // A dimmed pill for something not configured yet is still
+                // clickable: take the user to the settings slice that fixes it
+                // instead of leaving a hover tooltip as the only explanation.
+                let ready = match action {
+                    ui::Action::Ocr => state.can_ocr,
+                    ui::Action::Translate => state.can_translate,
+                    ui::Action::Ai => state.can_ai,
+                    ui::Action::Upload => state.can_upload && !state.uploading,
+                    _ => true,
+                };
+                if !ready {
+                    if let Some(tab) = action.settings_tab(&state) {
+                        self.page = Page::Settings;
+                        self.settings_tab = tab;
+                        self.config.settings_tab = tab;
+                        let _ = self.config.save();
                     }
-                    ui::Action::Edit => self.edit_last_with(&ctx, LastEdit::Annotate),
-                    ui::Action::Ocr => self.edit_last_with(&ctx, LastEdit::Ocr),
-                    ui::Action::Translate => self.edit_last_with(&ctx, LastEdit::Translate),
-                    ui::Action::Ai => self.edit_last_with(&ctx, LastEdit::Ai),
-                    ui::Action::Upload => self.upload_last(),
-                    ui::Action::OpenFolder => {
-                        if let Some(path) = self.last_saved.clone() {
-                            crate::update::reveal(&path);
-                        } else {
-                            util::open_path(&self.config.save_dir);
+                } else {
+                    match action {
+                        ui::Action::Copy => self.copy_last(),
+                        ui::Action::Save => self.save_last(),
+                        ui::Action::Pin => {
+                            let image = (*image).clone();
+                            self.add_pin(image, None);
+                            self.toast(self.tr.tr.pinned, false);
+                        }
+                        ui::Action::Edit => self.edit_last_with(&ctx, LastEdit::Annotate),
+                        ui::Action::Ocr => self.edit_last_with(&ctx, LastEdit::Ocr),
+                        ui::Action::Translate => self.edit_last_with(&ctx, LastEdit::Translate),
+                        ui::Action::Ai => self.edit_last_with(&ctx, LastEdit::Ai),
+                        ui::Action::Upload => self.upload_last(),
+                        ui::Action::OpenFolder => {
+                            if let Some(path) = self.last_saved.clone() {
+                                crate::update::reveal(&path);
+                            } else {
+                                util::open_path(&self.config.save_dir);
+                            }
                         }
                     }
                 }
@@ -11203,6 +11450,35 @@ mod tests {
         ] {
             assert!(!is_image_file(Path::new(name)), "{name} should be rejected");
         }
+    }
+
+    #[test]
+    fn grid_focus_steps_by_one_and_by_a_row_and_never_leaves_the_list() {
+        // First arrow press lands on the newest capture, whichever direction.
+        assert_eq!(grid_focus(None, 10, 4, false, true, false, false), 0);
+        assert_eq!(grid_focus(None, 10, 4, true, false, false, false), 0);
+        // Left / right walk one tile at a time…
+        assert_eq!(grid_focus(Some(0), 10, 4, false, true, false, false), 1);
+        assert_eq!(grid_focus(Some(3), 10, 4, true, false, false, false), 2);
+        // …up / down a whole row, where the row is whatever fits on screen.
+        assert_eq!(grid_focus(Some(5), 10, 4, false, false, true, false), 1);
+        assert_eq!(grid_focus(Some(1), 10, 4, false, false, false, true), 5);
+        // Edges clamp instead of wrapping or going out of bounds.
+        assert_eq!(grid_focus(Some(0), 10, 4, true, false, false, false), 0);
+        assert_eq!(grid_focus(Some(9), 10, 4, false, true, false, false), 9);
+        assert_eq!(grid_focus(Some(0), 10, 4, false, false, true, false), 0);
+        assert_eq!(grid_focus(Some(9), 10, 4, false, false, false, true), 9);
+    }
+
+    #[test]
+    fn grid_focus_survives_a_list_that_shrank_under_it() {
+        // A delete or a narrower search can leave the cursor past the end.
+        assert_eq!(grid_focus(Some(40), 3, 4, false, true, false, false), 2);
+        assert_eq!(grid_focus(Some(40), 3, 4, false, false, true, false), 2);
+        // An empty grid can never hand back an index that does not exist.
+        assert_eq!(grid_focus(Some(0), 0, 4, false, true, false, false), 0);
+        // A one-column window still steps one tile per down press.
+        assert_eq!(grid_focus(Some(0), 10, 1, false, false, false, true), 1);
     }
 
     #[test]

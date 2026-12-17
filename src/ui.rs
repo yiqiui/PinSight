@@ -1744,6 +1744,30 @@ pub enum Action {
     OpenFolder,
 }
 
+impl Action {
+    /// Where a disabled action sends the user when they click it anyway.
+    ///
+    /// A dimmed pill whose only explanation is a hover tooltip is a dead end:
+    /// the user has already decided what they want, they just have not
+    /// configured it yet. Clicking the disabled pill now takes them straight
+    /// to the settings slice that fixes it, so "AI is greyed out" is one
+    /// click from working rather than a hunt through nine tabs.
+    ///
+    /// Not every disabled pill has a destination: OCR on a machine with no
+    /// engine cannot be fixed from a settings tab, so that one stays inert
+    /// and only its tooltip explains the situation.
+    pub fn settings_tab(self, state: &ActionBarState) -> Option<crate::config::SettingsTab> {
+        use crate::config::SettingsTab as Tab;
+        match self {
+            Action::Ocr if !state.can_ocr => None,
+            Action::Ocr | Action::Translate if state.can_ocr => Some(Tab::Output),
+            Action::Ai => Some(Tab::Ai),
+            Action::Upload => Some(Tab::Output),
+            _ => None,
+        }
+    }
+}
+
 /// Availability of the result Action Bar for the item currently on screen.
 ///
 /// A disabled action still renders (so the bar's shape does not jump) but is
@@ -1841,7 +1865,21 @@ pub fn action_bar(
         ui.spacing_mut().item_spacing = Vec2::new(5.0, 6.0);
         for (action, icon, label, enabled, reason) in action_bar_items(state, t) {
             let primary = matches!(action, Action::Copy);
-            if action_button(ui, palette, icon, label, primary, enabled, reason).clicked() {
+            // A disabled pill that has somewhere to send the user stays
+            // clickable: clicking it is how they get to the settings slice
+            // that turns it on.
+            let fixable = !enabled && action.settings_tab(state).is_some();
+            let response = action_button_dimmed(
+                ui,
+                palette,
+                icon,
+                label,
+                primary,
+                enabled || fixable,
+                !enabled,
+                reason,
+            );
+            if response.clicked() {
                 picked = Some(action);
             }
         }
@@ -1851,6 +1889,11 @@ pub fn action_bar(
 
 /// One pill in an [`action_bar`]. Disabled pills keep their slot, dim the text
 /// and explain themselves on hover rather than silently swallowing the click.
+///
+/// `dimmed` splits "cannot run right now" from "not clickable": a dimmed pill
+/// whose action has a `settings_tab()` is still clickable and takes the user
+/// there, so the disabled state is a detour rather than a dead end.
+#[cfg(test)]
 pub fn action_button(
     ui: &mut Ui,
     palette: &Palette,
@@ -1858,6 +1901,20 @@ pub fn action_button(
     text: &str,
     primary: bool,
     enabled: bool,
+    reason: &str,
+) -> Response {
+    action_button_dimmed(ui, palette, icon, text, primary, enabled, !enabled, reason)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn action_button_dimmed(
+    ui: &mut Ui,
+    palette: &Palette,
+    icon: Icon,
+    text: &str,
+    primary: bool,
+    enabled: bool,
+    dimmed: bool,
     reason: &str,
 ) -> Response {
     let font = egui::FontId::proportional(body_size(ui) * 0.9);
@@ -1901,7 +1958,7 @@ pub fn action_button(
     }
     let hovered = response.hovered() && enabled;
     let painter = ui.painter();
-    if primary && enabled {
+    if primary && enabled && !dimmed {
         painter.rect_filled(
             rect,
             9.0,
@@ -1928,16 +1985,16 @@ pub fn action_button(
         };
         painter.rect_stroke(rect, 9.0, Stroke::new(1.0, border), StrokeKind::Inside);
     }
-    let text_color = if primary && enabled {
+    let text_color = if primary && enabled && !dimmed {
         palette.on_accent
-    } else if !enabled {
+    } else if dimmed {
         with_alpha(palette.text_weak, 150)
     } else {
         palette.text
     };
-    let icon_color = if primary && enabled {
+    let icon_color = if primary && enabled && !dimmed {
         palette.on_accent
-    } else if !enabled {
+    } else if dimmed {
         with_alpha(palette.text_weak, 150)
     } else {
         palette.accent
@@ -2239,6 +2296,40 @@ mod tests {
     /// keep. Driven through real egui passes so the item list cannot silently
     /// drop or mis-wire the entry.
     #[test]
+    fn a_dimmed_action_routes_to_the_tab_that_fixes_it() {
+        use crate::config::SettingsTab as Tab;
+        let off = ActionBarState::default();
+        // Configured-but-not-yet-enabled actions each name a destination.
+        assert_eq!(Action::Ai.settings_tab(&off), Some(Tab::Ai));
+        assert_eq!(Action::Upload.settings_tab(&off), Some(Tab::Output));
+        // Translate needs both an OCR engine and a key, so it only has a
+        // destination when the engine is there to be built on.
+        assert_eq!(Action::Translate.settings_tab(&off), None);
+        let with_ocr = ActionBarState {
+            can_ocr: true,
+            ..ActionBarState::default()
+        };
+        assert_eq!(Action::Translate.settings_tab(&with_ocr), Some(Tab::Output));
+        // OCR without an engine cannot be fixed from a settings tab, so that
+        // pill stays inert instead of promising a screen that cannot help.
+        assert_eq!(Action::Ocr.settings_tab(&off), None);
+        // Actions with no configuration at all never navigate anywhere.
+        for a in [
+            Action::Copy,
+            Action::Save,
+            Action::Pin,
+            Action::Edit,
+            Action::OpenFolder,
+        ] {
+            assert_eq!(
+                a.settings_tab(&off),
+                None,
+                "{a:?} must not route to settings"
+            );
+        }
+    }
+
+    #[test]
     fn action_bar_offers_ai_and_blocks_it_when_unavailable() {
         use egui::{Event, Modifiers, PointerButton, RawInput};
 
@@ -2346,7 +2437,19 @@ mod tests {
                 );
                 for (action, icon, label, enabled, reason) in items {
                     let primary = matches!(action, Action::Copy);
-                    let r = action_button(ui, palette, icon, label, primary, enabled, reason);
+                    // Mirror `action_bar` exactly: a disabled pill that has a
+                    // settings destination is still clickable.
+                    let fixable = !enabled && action.settings_tab(state).is_some();
+                    let r = action_button_dimmed(
+                        ui,
+                        palette,
+                        icon,
+                        label,
+                        primary,
+                        enabled || fixable,
+                        !enabled,
+                        reason,
+                    );
                     if matches!(action, Action::Ai) {
                         ai_rect = Some(r.rect);
                     }
@@ -2395,11 +2498,13 @@ mod tests {
             Some(Action::Ai),
             "the AI pill must be clickable when available"
         );
-        // Disabled: the same click must be swallowed.
+        // Disabled: the pill stays clickable on purpose — clicking it is how
+        // the user gets to Settings → AI, instead of a hover tooltip being the
+        // only explanation for why the button does nothing.
         assert_eq!(
             click_ai(false),
-            None,
-            "a disabled AI pill must not report a click"
+            Some(Action::Ai),
+            "a disabled AI pill routes to its settings instead of swallowing the click"
         );
     }
 }

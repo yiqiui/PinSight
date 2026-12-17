@@ -278,8 +278,12 @@ While PinSight's own window has focus (they are what every tabbed app binds, so 
 | --- | --- |
 | `Ctrl+1` … `Ctrl+5` | Capture / History / Pins / GIF / Settings (macOS: `Cmd+1…5`) |
 | `Ctrl+F` | Jump to History and put the caret in the search box |
+| `←` `→` `↑` `↓` | Move the focus ring across the gallery grid (columns follow the window width) |
+| `Enter` | Open the focused capture in the editor |
 
-They keep working with the caret in a text field (which is how `Ctrl+1` behaves in a browser), and are ignored while a modal is open.
+They keep working with the caret in a text field (which is how `Ctrl+1` behaves in a browser), and are ignored while a modal is open. The arrow-key ring only appears once you press an arrow — it never shows up on its own, so it cannot take `Enter` away from a focused field.
+
+**Clear the gallery:** the `Clear all` link at the far right of the gallery toolbar takes two presses (the label turns red and names the count), and the files still go to the trash first — the toast keeps its 10 s Undo, exactly like deleting a selection.
 
 ### Overlay hotkeys
 
