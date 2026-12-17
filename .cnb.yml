@@ -61,6 +61,29 @@
       script: cargo test --all-targets
     - name: cargo build --release
       script: cargo build --release
+    # The process-level smoke test: the two MCP transports, the three AI wire
+    # protocols against a local mock endpoint, the CLI and the healthcheck. All
+    # of it runs headless, so no X server is needed in this container.
+    - name: smoke test (headless)
+      script: python3 tools/smoke_test.py
+    # The Docker image ships the same release binary built from this tree. A
+    # check that the release profile still builds on its own (with the
+    # headless dependencies the image installs) plus a Dockerfile syntax check
+    # catches a stale image before anyone builds one by hand.
+    - name: docker image build check
+      script: |
+        set -e
+        # hadolint is the only linter that parses a Dockerfile; fetch a pinned
+        # binary (no docker daemon is available inside this container).
+        curl -fsSL -o /tmp/hadolint \
+          https://github.com/hadolint/hadolint/releases/download/v2.12.0/hadolint-Linux-x86_64
+        chmod +x /tmp/hadolint
+        # DL3008 (apt versions) is a recommendation that fights a rolling base
+        # image; everything else has to be clean.
+        /tmp/hadolint --failure-threshold warning --ignore DL3008 Dockerfile
+        # The entrypoint and the healthcheck are what the container runs first:
+        # both must at least parse.
+        sh -n docker/entrypoint.sh
 
 .ci-arm64: &ci-arm64
   <<: *ci

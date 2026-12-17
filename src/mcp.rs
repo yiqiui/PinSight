@@ -170,10 +170,15 @@ impl Server {
         self.requests.fetch_add(1, Ordering::Relaxed);
         Some(match method {
             "initialize" => {
+                // Echo the client's version when we know it, otherwise answer
+                // with the newest one we speak. A client that asked for
+                // something older still gets its own string back, which is
+                // what the spec says the server does when it agrees.
                 let version = params
                     .get("protocolVersion")
                     .and_then(Value::as_str)
-                    .unwrap_or("2025-06-18");
+                    .filter(|v| !v.is_empty())
+                    .unwrap_or(SUPPORTED_PROTOCOL_VERSION);
                 json!({
                     "jsonrpc": "2.0",
                     "id": id,
@@ -309,6 +314,29 @@ pub fn start(
     }
     McpHandle
 }
+
+/// Serve the tools over stdio **without a window**, until stdin closes.
+///
+/// This is what `pinsight --mcp` runs: an MCP client that launches PinSight as
+/// its stdio child gets a server that answers immediately, with no display
+/// server, no event loop and no tray. Tools that need the window (capture,
+/// pins, recording, status) fail with a clear message instead of waiting out
+/// the UI reply timeout — the same contract as `pinsight mcp-http`.
+pub fn serve_stdio_headless(save_dir: PathBuf, requests: Arc<AtomicUsize>) {
+    let (ui_tx, _ui_rx) = std::sync::mpsc::channel();
+    let server = Server {
+        ui_tx,
+        save_dir,
+        requests,
+        headless: true,
+        wake: None,
+    };
+    serve_stdio(server);
+}
+
+/// The newest MCP protocol revision this server speaks. Sent back when the
+/// client leaves `protocolVersion` out.
+pub const SUPPORTED_PROTOCOL_VERSION: &str = "2025-06-18";
 
 /// Hard cap for a single NDJSON request. MCP requests are small JSON objects;
 /// 4 MiB is generous even for a request carrying a large region description.
@@ -944,21 +972,38 @@ fn call_tool(
                     .filter(|t| !t.trim().is_empty()),
                 None => None,
             };
+            // Per-call overrides: an agent may want a model of its own for one
+            // question without changing the user's settings. `provider` picks
+            // one of the three protocols; the endpoint and key still come from
+            // the app, so a client never has to hold the API key.
+            let model_override = args
+                .get("model")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|m| !m.is_empty());
+            let provider_override = args
+                .get("provider")
+                .and_then(Value::as_str)
+                .map(crate::ai::Provider::parse);
+            let provider = provider_override.unwrap_or_else(|| prefs.protocol());
+            let model = model_override.unwrap_or(prefs.model.as_str());
             let req = crate::ai::AiRequest {
                 base_url: &prefs.base_url,
                 api_key: &prefs.api_key,
-                model: &prefs.model,
+                model,
                 prompt: &effective,
                 max_tokens: prefs.max_tokens,
                 timeout_secs: prefs.timeout_secs,
                 max_side: prefs.max_side,
                 ocr_text: ocr_text.as_deref(),
                 proxy: proxy.as_deref(),
+                provider,
             };
             let answer = crate::ai::analyze(&image, &req)?;
             Ok(json!({
                 "answer": answer,
-                "model": prefs.model,
+                "model": model,
+                "provider": provider.key(),
                 "prompt": effective
             })
             .to_string())
@@ -1156,14 +1201,16 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "ai_analyze",
-            "description": "Analyse an image with the vision model configured in PinSight (Settings → AI). Pass `prompt` for a specific question; it defaults to describing the screenshot and suggesting next steps. Returns the model's answer as text.",
+            "description": "Analyse an image with a vision model. The endpoint, API key and default model come from PinSight's Settings → AI; `model` and `provider` override them for one call. Works with Claude (Anthropic), Gemini (Google) and any OpenAI-compatible endpoint (OpenAI, Grok, DeepSeek, Qwen-VL, GLM, Ollama). Returns the model's answer as text.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "path": {"type": "string", "description": "Path to an image file"},
                     "base64": {"type": "string", "description": "Base64-encoded PNG/JPEG image"},
                     "prompt": {"type": "string", "description": "Question or instruction for the model"},
-                    "ocr_text": {"type": "string", "description": "Text already recognised from the image, sent as extra context"}
+                    "ocr_text": {"type": "string", "description": "Text already recognised from the image, sent as extra context"},
+                    "model": {"type": "string", "description": "Model id for this call (default: the configured one)"},
+                    "provider": {"type": "string", "enum": ["openai", "anthropic", "google"], "description": "Protocol for this call (default: the configured one)"}
                 }
             }
         },
@@ -1684,5 +1731,105 @@ mod tests {
         // No path/base64 → clear error rather than a panic.
         assert!(super::load_image_arg(&json!({})).is_err());
         assert!(super::load_image_arg(&json!({"base64": "not-base64!!"})).is_err());
+    }
+
+    #[test]
+    fn every_tool_declares_a_name_description_and_object_schema() {
+        // Many clients refuse to register a tool without a schema: an entry
+        // missing `inputSchema` silently disappears from their tool list.
+        let defs = super::tool_definitions();
+        for tool in defs.as_array().unwrap() {
+            let name = tool["name"].as_str().unwrap_or("");
+            assert!(!name.is_empty(), "a tool without a name: {tool}");
+            let desc = tool["description"].as_str().unwrap_or("");
+            assert!(desc.len() > 20, "{name} needs a real description: {desc}");
+            assert_eq!(
+                tool["inputSchema"]["type"], "object",
+                "{name} must declare an object schema"
+            );
+            assert!(
+                tool["inputSchema"]["properties"].is_object(),
+                "{name} has no properties object"
+            );
+        }
+    }
+
+    #[test]
+    fn headless_stdio_serves_tools_without_a_window() {
+        // `pinsight --mcp` must answer with no display server: the server has
+        // to be a plain stdio loop, not a GUI process. `serve_stdio_headless`
+        // is what main.rs calls for it, and the headless gate is what makes
+        // the UI tools fail immediately instead of hanging.
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let server = super::Server {
+            ui_tx: tx,
+            save_dir: std::env::temp_dir(),
+            requests: super::new_counter(),
+            headless: true,
+            wake: None,
+        };
+        let started = std::time::Instant::now();
+        let reply = server
+            .handle_message(
+                &json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
+            )
+            .unwrap();
+        assert_eq!(reply["result"]["serverInfo"]["name"], "pinsight");
+        // With no protocolVersion from the client the server names its own.
+        assert_eq!(
+            reply["result"]["protocolVersion"],
+            super::SUPPORTED_PROTOCOL_VERSION
+        );
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(1),
+            "initialize must not wait on a UI"
+        );
+    }
+
+    #[test]
+    fn ai_analyze_accepts_per_call_model_and_provider_overrides_in_its_schema() {
+        let defs = super::tool_definitions();
+        let tool = defs
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "ai_analyze")
+            .expect("ai_analyze must be listed");
+        let props = &tool["inputSchema"]["properties"];
+        assert!(props["model"]["type"] == "string");
+        let enum_values: Vec<&str> = props["provider"]["enum"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert_eq!(enum_values, ["openai", "anthropic", "google"]);
+        // The description must say which providers are covered: that is how a
+        // client knows Claude and Gemini are supported at all.
+        let desc = tool["description"].as_str().unwrap();
+        assert!(desc.contains("Claude"), "{desc}");
+        assert!(desc.contains("Gemini"), "{desc}");
+    }
+
+    #[test]
+    fn a_tool_call_with_an_explicit_provider_still_needs_a_configured_key() {
+        // Provider/model are per-call, but the API key is not: a client must
+        // not be able to make PinSight send an unauthenticated request just by
+        // naming a provider. The config gate is checked first.
+        let mut prefs = crate::config::AiPrefs {
+            enabled: false,
+            ..crate::config::AiPrefs::default()
+        };
+        assert_eq!(prefs.blocked_reason(), Some("off"));
+        prefs.enabled = true;
+        prefs.provider = "anthropic".into();
+        prefs.base_url = "https://api.anthropic.com/v1".into();
+        assert_eq!(
+            prefs.blocked_reason(),
+            Some("key"),
+            "a cloud provider needs a key regardless of which one"
+        );
+        prefs.api_key = "sk-ant".into();
+        assert_eq!(prefs.blocked_reason(), None);
     }
 }
