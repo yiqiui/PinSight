@@ -243,9 +243,9 @@ strings! {
     nav_capture { en: "Capture", zh: "截图", tw: "截圖", ja: "キャプチャ", ko: "캡처", fr: "Capture", de: "Aufnahme" }
     nav_pins { en: "Pins", zh: "贴图", tw: "貼圖", ja: "ピン", ko: "핀", fr: "Épingles", de: "Angeheftet" }
     nav_history { en: "History", zh: "历史", tw: "歷史", ja: "履歴", ko: "기록", fr: "Historique", de: "Verlauf" }
-    history_title { en: "Capture history", zh: "截图历史", tw: "截圖歷史", ja: "キャプチャ履歴", ko: "캡처 기록", fr: "Historique des captures", de: "Aufnahmeverlauf" }
+    history_title { en: "History", zh: "历史", tw: "歷史", ja: "履歴", ko: "기록", fr: "Historique", de: "Verlauf" }
     history_subtitle { en: "Everything saved to your capture folder", zh: "保存目录里的所有截图", tw: "儲存目錄裡的所有截圖", ja: "保存フォルダ内のすべてのキャプチャ", ko: "저장 폴더의 모든 캡처", fr: "Toutes les captures du dossier", de: "Alle Aufnahmen im Speicherordner" }
-    hist_search { en: "Search text and file names…", zh: "搜索图片文字与文件名…", tw: "搜尋圖片文字與檔名…", ja: "テキストとファイル名を検索…", ko: "텍스트와 파일명 검색…", fr: "Rechercher texte et noms…", de: "Text und Dateinamen suchen…" }
+    hist_search { en: "Search file names or text in images…", zh: "搜文件名或图中文字…", tw: "搜檔名或圖中文字…", ja: "ファイル名や画像内の文字を検索…", ko: "파일명 또는 이미지 속 글자 검색…", fr: "Rechercher noms de fichiers ou texte dans les images…", de: "Dateinamen oder Text in Bildern suchen…" }
     hist_indexing { en: "Reading text: {done}/{total}", zh: "读取文字中：{done}/{total}", tw: "讀取文字中：{done}/{total}", ja: "テキスト認識中: {done}/{total}", ko: "텍스트 인식 중: {done}/{total}", fr: "Lecture du texte : {done}/{total}", de: "Texterkennung: {done}/{total}" }
     hist_no_match { en: "No captures match the search", zh: "没有匹配搜索的截图", tw: "沒有符合搜尋的截圖", ja: "検索に一致するキャプチャはありません", ko: "검색과 일치하는 캡처가 없습니다", fr: "Aucune capture ne correspond", de: "Keine Aufnahmen passen zur Suche" }
     history_clear_search { en: "Clear search", zh: "清除搜索", tw: "清除搜尋", ja: "検索をクリア", ko: "검색 지우기", fr: "Effacer la recherche", de: "Suche zurücksetzen" }
@@ -270,6 +270,7 @@ strings! {
     hist_clear_all_confirm { en: "Press again to move all {n} captures to the trash", zh: "再按一次，把 {n} 张截图全部移入回收站", tw: "再按一次，把 {n} 張截圖全部移入回收站", ja: "もう一度押すと {n} 件すべてをゴミ箱へ移動", ko: "한 번 더 누르면 {n}개를 모두 휴지통으로 이동", fr: "Appuyez encore pour déplacer {n} captures à la corbeille", de: "Erneut drücken, um alle {n} in den Papierkorb zu verschieben" }
     history_delete_sel { en: "Delete selected", zh: "删除所选", tw: "刪除所選", ja: "選択を削除", ko: "선택 항목 삭제", fr: "Supprimer la sélection", de: "Auswahl löschen" }
     history_delete_confirm { en: "Press again to delete for good", zh: "再按一次确认删除", tw: "再按一次確認刪除", ja: "もう一度押すと完全に削除", ko: "한 번 더 누르면 완전히 삭제", fr: "Appuyez encore pour supprimer", de: "Erneut drücken zum Löschen" }
+    history_delete_confirm_n { en: "Press again to move {n} selected captures to the trash", zh: "再按一次，把选中的 {n} 张移入回收站", tw: "再按一次，把選取的 {n} 張移入回收站", ja: "もう一度押すと選択した {n} 件をゴミ箱へ移動", ko: "한 번 더 누르면 선택한 {n}개를 휴지통으로 이동", fr: "Appuyez encore pour déplacer les {n} captures sélectionnées à la corbeille", de: "Erneut drücken, um {n} ausgewählte Aufnahmen in den Papierkorb zu verschieben" }
     history_deleted { en: "deleted", zh: "张已删除", tw: "張已刪除", ja: "件を削除しました", ko: "개 삭제됨", fr: "supprimés", de: "gelöscht" }
     hist_today { en: "Today", zh: "今天", tw: "今天", ja: "今日", ko: "오늘", fr: "Aujourd'hui", de: "Heute" }
     hist_yesterday { en: "Yesterday", zh: "昨天", tw: "昨天", ja: "昨日", ko: "어제", fr: "Hier", de: "Gestern" }
@@ -284,6 +285,9 @@ strings! {
     nav_settings { en: "Settings", zh: "设置", tw: "設定", ja: "設定", ko: "설정", fr: "Réglages", de: "Einstellungen" }
     mcp_on { en: "MCP on", zh: "MCP 已启用", tw: "MCP 已啟用", ja: "MCP 有効", ko: "MCP 켜짐", fr: "MCP actif", de: "MCP aktiv" }
     mcp_off { en: "MCP off", zh: "MCP 未启用", tw: "MCP 未啟用", ja: "MCP 無効", ko: "MCP 꺼짐", fr: "MCP inactif", de: "MCP aus" }
+    status_band_title { en: "Quick check", zh: "状态速览", tw: "狀態速覽", ja: "クイックチェック", ko: "빠른 확인", fr: "Aperçu rapide", de: "Schnellübersicht" }
+    status_ai_off { en: "AI not connected", zh: "AI 未接入", tw: "AI 未接入", ja: "AI 未接続", ko: "AI 연결 안 됨", fr: "IA non connectée", de: "KI nicht verbunden" }
+    status_upload_off { en: "Upload off", zh: "上传未开启", tw: "上傳未開啟", ja: "アップロード無効", ko: "업로드 꺼짐", fr: "Envoi désactivé", de: "Hochladen aus" }
 
     // ---- capture page -----------------------------------------------------
     capture_title { en: "Capture", zh: "截图", tw: "截圖", ja: "キャプチャ", ko: "캡처", fr: "Capturer", de: "Aufnehmen" }
@@ -304,13 +308,13 @@ strings! {
     control_level_container { en: "Container", zh: "容器", tw: "容器", ja: "コンテナ", ko: "컨테이너", fr: "Conteneur", de: "Container" }
     control_level_window { en: "Window", zh: "窗口", tw: "視窗", ja: "ウィンドウ", ko: "창", fr: "Fenêtre", de: "Fenster" }
     control_not_found { en: "No control found at the cursor", zh: "光标处没有可截取的控件", tw: "游標處沒有可截取的控制項", ja: "カーソル位置にコントロールがありません", ko: "커서 위에 컨트롤이 없습니다", fr: "Aucun contrôle sous le curseur", de: "Kein Steuerelement unter dem Cursor" }
-    act_pin_title { en: "Pin clipboard", zh: "贴图剪贴板", tw: "貼圖剪貼簿", ja: "クリップボードを固定", ko: "클립보드 고정", fr: "Épingler le presse-papiers", de: "Zwischenablage anheften" }
+    act_pin_title { en: "Pin clipboard image", zh: "贴剪贴板图片", tw: "貼剪貼簿圖片", ja: "クリップボード画像を固定", ko: "클립보드 이미지 고정", fr: "Épingler l’image du presse-papiers", de: "Zwischenablagebild anheften" }
     act_pin_desc { en: "Keep the clipboard image on top", zh: "把剪贴板图片钉在屏幕上继续看", tw: "把剪貼簿圖片釘在螢幕上繼續看", ja: "クリップボードの画像を最前面に固定", ko: "클립보드 이미지를 화면 위에 고정", fr: "Garder l'image du presse-papiers au premier plan", de: "Bild aus der Zwischenablage oben anheften" }
     act_long_title { en: "Scroll capture", zh: "长截图", tw: "長截圖", ja: "スクロール撮影", ko: "스크롤 캡처", fr: "Capture défilante", de: "Scroll-Aufnahme" }
     act_long_desc { en: "For pages that do not fit one screen", zh: "一屏装不下的长页面", tw: "一屏裝不下的長頁面", ja: "1 画面に収まらない長いページ", ko: "한 화면에 담기지 않는 긴 페이지", fr: "Pour les pages qui dépassent un écran", de: "Für Seiten, die nicht auf einen Bildschirm passen" }
     act_record_title { en: "Record area", zh: "区域录屏", tw: "區域錄影", ja: "範囲を録画", ko: "영역 녹화", fr: "Enregistrer une zone", de: "Bereich aufzeichnen" }
     act_record_desc { en: "Record the action as MP4 or GIF", zh: "把操作过程录成 MP4 或 GIF", tw: "把操作過程錄成 MP4 或 GIF", ja: "操作を MP4 / GIF として録画", ko: "동작을 MP4 또는 GIF로 녹화", fr: "Enregistrer l'action en MP4 ou GIF", de: "Den Ablauf als MP4 oder GIF aufzeichnen" }
-    recent_title { en: "Last capture", zh: "最近截图", tw: "最近截圖", ja: "直前の撮影", ko: "최근 캡처", fr: "Dernière capture", de: "Letzte Aufnahme" }
+    recent_title { en: "Recent captures", zh: "最近结果", tw: "最近結果", ja: "最近のキャプチャ", ko: "최근 캡처", fr: "Captures récentes", de: "Letzte Aufnahmen" }
     recent_empty { en: "No capture yet. Press your area shortcut, then copy, pin, OCR or share.", zh: "还没有截图。按区域截图快捷键开始，然后复制、贴图、OCR 或分享。", tw: "還沒有截圖。按區域截圖快速鍵開始，然後複製、釘選、OCR 或分享。", ja: "まだ撮影がありません。ショートカットで撮影して、コピー・OCR・共有へ。", ko: "아직 캡처가 없습니다. 단축키로 캡처한 뒤 복사, 고정, OCR, 공유하세요.", fr: "Aucune capture. Utilisez le raccourci, puis copiez, épinglez, OCR ou partagez.", de: "Noch keine Aufnahme. Shortcut drücken, dann kopieren, anheften, OCR oder teilen." }
     home_group_start { en: "Start", zh: "开始", tw: "開始", ja: "開始", ko: "시작", fr: "Démarrer", de: "Starten" }
     home_group_tools { en: "Tools", zh: "工具", tw: "工具", ja: "ツール", ko: "도구", fr: "Outils", de: "Werkzeuge" }
@@ -330,7 +334,9 @@ strings! {
     activity_title { en: "Running", zh: "进行中", tw: "進行中", ja: "実行中", ko: "진행 중", fr: "En cours", de: "Läuft" }
     stop_recording { en: "Stop", zh: "停止", tw: "停止", ja: "停止", ko: "중지", fr: "Arrêter", de: "Stoppen" }
     frames { en: "frames", zh: "帧", tw: "幀", ja: "フレーム", ko: "프레임", fr: "images", de: "Frames" }
+    record_duration { en: "Recording {secs}s · {frames} frames", zh: "已录 {secs} 秒 · {frames} 帧", tw: "已錄 {secs} 秒 · {frames} 幀", ja: "録画 {secs} 秒 · {frames} フレーム", ko: "{secs}초 녹화 · {frames}프레임", fr: "Enregistrement {secs} s · {frames} images", de: "Aufnahme {secs} s · {frames} Bilder" }
     long_running { en: "Scroll capture in progress", zh: "正在生成长截图", tw: "正在產生長截圖", ja: "スクロール撮影中", ko: "스크롤 캡처 진행 중", fr: "Capture défilante en cours", de: "Scroll-Aufnahme läuft" }
+    long_esc_hint { en: "Press Esc or click to finish", zh: "按 Esc 或点击鼠标结束", tw: "按 Esc 或點擊滑鼠結束", ja: "Esc またはクリックで完了", ko: "Esc 또는 클릭으로 완료", fr: "Appuyez sur Échap ou cliquez pour terminer", de: "Esc drücken oder klicken zum Beenden" }
     tall { en: "tall", zh: "高", tw: "高", ja: "高さ", ko: "높이", fr: "hauteur", de: "Höhe" }
 
     // ---- pins page --------------------------------------------------------
@@ -381,6 +387,7 @@ strings! {
     reset { en: "Reset", zh: "恢复默认", tw: "回復預設", ja: "リセット", ko: "초기화", fr: "Réinitialiser", de: "Zurücksetzen" }
     output_dir { en: "Save folder", zh: "保存目录", tw: "儲存目錄", ja: "保存先", ko: "저장 폴더", fr: "Dossier de sortie", de: "Speicherordner" }
     open_folder { en: "Open folder", zh: "打开目录", tw: "開啟目錄", ja: "フォルダーを開く", ko: "폴더 열기", fr: "Ouvrir le dossier", de: "Ordner öffnen" }
+    open_folder_unsaved { en: "Save the capture first", zh: "请先保存截图", tw: "請先儲存截圖", ja: "先に保存してください", ko: "먼저 저장하세요", fr: "Enregistrez d’abord la capture", de: "Zuerst die Aufnahme speichern" }
     config_file { en: "Config file", zh: "配置文件", tw: "設定檔", ja: "設定ファイル", ko: "설정 파일", fr: "Fichier de config", de: "Konfigurationsdatei" }
     open_config { en: "Reveal", zh: "定位文件", tw: "定位檔案", ja: "場所を開く", ko: "위치 열기", fr: "Afficher", de: "Anzeigen" }
     apply { en: "Apply", zh: "应用", tw: "套用", ja: "適用", ko: "적용", fr: "Appliquer", de: "Anwenden" }
@@ -647,6 +654,8 @@ strings! {
     tab_appearance { en: "Appearance", zh: "外观", tw: "外觀", ja: "外観", ko: "모양", fr: "Apparence", de: "Aussehen" }
     tab_output { en: "Output", zh: "输出", tw: "輸出", ja: "出力", ko: "출력", fr: "Sortie", de: "Ausgabe" }
     tab_about { en: "About", zh: "关于", tw: "關於", ja: "情報", ko: "정보", fr: "À propos", de: "Über" }
+    settings_group_common { en: "Common", zh: "常用", tw: "常用", ja: "よく使うもの", ko: "자주 사용", fr: "Courants", de: "Häufig" }
+    settings_group_system { en: "System", zh: "系统", tw: "系統", ja: "システム", ko: "시스템", fr: "Système", de: "System" }
     sec_background { en: "Background image", zh: "背景图片", tw: "背景圖片", ja: "背景画像", ko: "배경 이미지", fr: "Image de fond", de: "Hintergrundbild" }
     bg_none { en: "None — flat theme colour", zh: "无 — 纯色主题背景", tw: "無 — 純色主題背景", ja: "なし — 単色テーマ", ko: "없음 — 단색 테마", fr: "Aucune — couleur unie", de: "Keins — einfache Farbe" }
     bg_choose { en: "Choose image…", zh: "选择图片…", tw: "選擇圖片…", ja: "画像を選択…", ko: "이미지 선택…", fr: "Choisir une image…", de: "Bild wählen…" }
@@ -940,7 +949,7 @@ strings! {
     col_green { en: "Green", zh: "绿色", tw: "綠色", ja: "緑", ko: "초록", fr: "Vert", de: "Grün" }
     col_blue { en: "Blue", zh: "蓝色", tw: "藍色", ja: "青", ko: "파랑", fr: "Bleu", de: "Blau" }
     ov_copy { en: "Copy", zh: "复制", tw: "複製", ja: "コピー", ko: "복사", fr: "Copier", de: "Kopieren" }
-    ov_pin { en: "Pin", zh: "贴图", tw: "貼圖", ja: "ピン", ko: "고정", fr: "Épingler", de: "Anheften" }
+    ov_pin { en: "Pin to screen", zh: "钉到屏幕", tw: "釘到螢幕", ja: "画面に固定", ko: "화면에 고정", fr: "Épingler à l’écran", de: "Auf Bildschirm anheften" }
     ov_save { en: "Save", zh: "保存", tw: "儲存", ja: "保存", ko: "저장", fr: "Enregistrer", de: "Speichern" }
     ov_upload { en: "Upload", zh: "上传", tw: "上傳", ja: "アップロード", ko: "업로드", fr: "Envoyer", de: "Hochladen" }
     ov_cancel { en: "Cancel", zh: "取消", tw: "取消", ja: "中止", ko: "취소", fr: "Annuler", de: "Abbrechen" }
@@ -1005,7 +1014,7 @@ strings! {
 
     // ---- GIF editor ------------------------------------------------------
     nav_gif { en: "GIF", zh: "GIF", tw: "GIF", ja: "GIF", ko: "GIF", fr: "GIF", de: "GIF" }
-    gif_title { en: "GIF editor", zh: "GIF 编辑", tw: "GIF 編輯", ja: "GIF 編集", ko: "GIF 편집", fr: "Éditeur GIF", de: "GIF-Editor" }
+    gif_title { en: "GIF", zh: "GIF", tw: "GIF", ja: "GIF", ko: "GIF", fr: "GIF", de: "GIF" }
     gif_subtitle { en: "Trim, crop, add text, or convert to MP4.", zh: "裁剪片段、裁切画面、加文字，或转为 MP4。", tw: "剪裁片段、裁切畫面、加文字，或轉為 MP4。", ja: "切り取り・クロップ・文字追加、または MP4 変換。", ko: "자르기·크롭·텍스트 추가 또는 MP4 변환.", fr: "Découper, recadrer, ajouter du texte ou convertir en MP4.", de: "Zuschneiden, croppen, Text hinzufügen oder zu MP4." }
     gif_input { en: "GIF file", zh: "GIF 文件", tw: "GIF 檔案", ja: "GIF ファイル", ko: "GIF 파일", fr: "Fichier GIF", de: "GIF-Datei" }
     gif_choose { en: "Choose…", zh: "选择…", tw: "選擇…", ja: "選択…", ko: "선택…", fr: "Choisir…", de: "Wählen…" }
@@ -1074,6 +1083,18 @@ strings! {
     ai_timeout { en: "Timeout (s)", zh: "超时（秒）", tw: "逾時（秒）", ja: "タイムアウト（秒）", ko: "시간 초과(초)", fr: "Délai (s)", de: "Zeitlimit (s)" }
     ai_include_ocr { en: "Include OCR text", zh: "附带 OCR 文字", tw: "附帶 OCR 文字", ja: "OCR のテキストを含める", ko: "OCR 텍스트 포함", fr: "Joindre le texte OCR", de: "OCR-Text mitschicken" }
     ai_hint { en: "Claude, Gemini, OpenAI, Grok, DeepSeek, OpenRouter, Qwen-VL, GLM-4V and a local Ollama / LM Studio all work. The protocol is picked by the provider row — Claude and Gemini use their own request shape. The image is scaled down before it is sent.", zh: "Claude、Gemini、OpenAI、Grok、DeepSeek、OpenRouter、通义千问 VL、GLM-4V，以及本地 Ollama / LM Studio 都能用。协议随服务商行自动切换：Claude 与 Gemini 走各自的请求格式。图片会先等比缩小再上传。", tw: "Claude、Gemini、OpenAI、Grok、DeepSeek、OpenRouter、通義千問 VL、GLM-4V，以及本機 Ollama / LM Studio 都能用。協定隨服務商列自動切換：Claude 與 Gemini 走各自的請求格式。圖片會先等比縮小再上傳。", ja: "Claude・Gemini・OpenAI・Grok・DeepSeek・OpenRouter・Qwen-VL・GLM-4V・ローカルの Ollama / LM Studio に対応。プロトコルはプロバイダー行で切り替わり、Claude と Gemini は専用のリクエスト形式を使います。画像は送信前に縮小されます。", ko: "Claude, Gemini, OpenAI, Grok, DeepSeek, OpenRouter, Qwen-VL, GLM-4V, 로컬 Ollama / LM Studio 모두 지원합니다. 프로토콜은 제공자 행에서 자동으로 바뀌며 Claude와 Gemini는 각자의 요청 형식을 씁니다. 이미지는 전송 전에 축소됩니다.", fr: "Claude, Gemini, OpenAI, Grok, DeepSeek, OpenRouter, Qwen-VL, GLM-4V et un serveur local Ollama / LM Studio fonctionnent. Le protocole suit la ligne Fournisseur — Claude et Gemini ont leur propre format de requête. L'image est réduite avant l'envoi.", de: "Claude, Gemini, OpenAI, Grok, DeepSeek, OpenRouter, Qwen-VL, GLM-4V und ein lokaler Ollama-/LM-Studio-Server funktionieren. Das Protokoll folgt der Anbieter-Zeile — Claude und Gemini haben ihr eigenes Anforderungsformat. Das Bild wird vor dem Senden verkleinert." }
+    ai_purpose { en: "Turn a screenshot into a copyable answer and 3 next steps — describe what is on screen, explain an error, or extract key fields. Nothing is clicked or changed for you.", zh: "把截图变成可复制的答案与 3 条下一步建议——描述画面、解释报错、提取关键字段；不会替你点按钮或改图。", tw: "把截圖變成可複製的答案與 3 條下一步建議——描述畫面、解釋報錯、提取關鍵欄位；不會替你點按鈕或改圖。", ja: "スクリーンショットを説明・エラー解説・項目抽出し、コピーできる回答と次の一手を返します。ボタン操作や画像変更はしません。", ko: "스크린샷을 설명하고 오류를 해석하며 핵심 필드를 추출해 복사 가능한 답과 다음 단계를 줍니다. 버튼을 누르거나 이미지를 바꾸지 않습니다.", fr: "Transforme une capture en réponse copiable et 3 étapes suivantes : décrire l’écran, expliquer une erreur, extraire des champs. Rien n’est cliqué ni modifié.", de: "Macht aus einem Screenshot eine kopierbare Antwort und 3 nächste Schritte — Bildschirm beschreiben, Fehler erklären, Felder extrahieren. Es wird nichts geklickt oder geändert." }
+    ai_setup_title { en: "Connect an AI provider in 1 minute", zh: "1 分钟接入 AI", tw: "1 分鐘接入 AI", ja: "1 分で AI を接続", ko: "1분 만에 AI 연결", fr: "Connecter un fournisseur IA en 1 minute", de: "KI-Anbieter in 1 Minute verbinden" }
+    ai_setup_step1 { en: "1. Choose a provider (Claude, Gemini, DeepSeek, local…)", zh: "1. 选择服务商（Claude、Gemini、DeepSeek、本地…）", tw: "1. 選擇服務商（Claude、Gemini、DeepSeek、本機…）", ja: "1. 事業者を選択（Claude、Gemini、DeepSeek、ローカル…）", ko: "1. 제공자 선택(Claude, Gemini, DeepSeek, 로컬…)", fr: "1. Choisissez un fournisseur (Claude, Gemini, DeepSeek, local…)", de: "1. Anbieter wählen (Claude, Gemini, DeepSeek, lokal…)" }
+    ai_setup_step2 { en: "2. Paste its API key (skip for a local server)", zh: "2. 填入 API 密钥（本地服务可跳过）", tw: "2. 填入 API 金鑰（本機服務可略過）", ja: "2. API キーを貼り付け（ローカルは不要）", ko: "2. API 키 입력(로컬 서버는 생략)", fr: "2. Collez la clé API (inutile pour un serveur local)", de: "2. API-Schlüssel einfügen (bei lokalem Server entfällt)" }
+    ai_setup_step3 { en: "3. Test the connection, then press Ask AI on any capture", zh: "3. 测试连接，之后在任意截图上点「问 AI」", tw: "3. 測試連線，之後在任意截圖上點「問 AI」", ja: "3. 接続をテストし、キャプチャで「AI に聞く」を押す", ko: "3. 연결을 테스트한 뒤 캡처에서 AI에게 묻기 누르기", fr: "3. Testez la connexion, puis « Demander à l’IA » sur une capture", de: "3. Verbindung testen, dann „KI fragen“ auf einer Aufnahme" }
+    ai_setup_local { en: "Use a local model instead", zh: "改用本地模型", tw: "改用本機模型", ja: "ローカルモデルを使う", ko: "로컬 모델 사용", fr: "Utiliser un modèle local", de: "Lokales Modell verwenden" }
+    ai_privacy { en: "Privacy: the image (and OCR text if enabled) is sent to the provider you pick. A local Ollama / LM Studio endpoint keeps it on your machine.", zh: "隐私：图片（以及开启时的 OCR 文字）会发给你选择的服务商；用本地 Ollama / LM Studio 则不会离开本机。", tw: "隱私：圖片（以及開啟時的 OCR 文字）會傳給你選擇的服務商；用本機 Ollama / LM Studio 則不會離開本機。", ja: "プライバシー：画像（OCR 文字を含む場合はそれも）は選択した事業者へ送信されます。ローカルの Ollama / LM Studio なら外部に出ません。", ko: "개인정보: 이미지(OCR 사용 시 텍스트 포함)는 선택한 제공자에게 전송됩니다. 로컬 Ollama/LM Studio는 기기 밖으로 나가지 않습니다.", fr: "Confidentialité : l’image (et le texte OCR si activé) est envoyée au fournisseur choisi. Un serveur Ollama / LM Studio local la garde sur votre machine.", de: "Datenschutz: Das Bild (und ggf. OCR-Text) geht an den gewählten Anbieter. Ein lokaler Ollama-/LM-Studio-Endpunkt behält es auf Ihrem Rechner." }
+    ai_billing { en: "Cost: cloud models may charge per request; local models are free. Image is downscaled before sending.", zh: "计费：云端模型可能按次收费，本地模型免费；发送前图片会先等比缩小。", tw: "計費：雲端模型可能按次收費，本機模型免費；傳送前圖片會先等比縮小。", ja: "料金：クラウドモデルは従量課金の場合があります。ローカルモデルは無料です。送信前に画像は縮小されます。", ko: "요금: 클라우드 모델은 요청별 요금이 있을 수 있고 로컬 모델은 무료입니다. 전송 전 이미지는 축소됩니다.", fr: "Coût : les modèles cloud peuvent facturer par requête ; les modèles locaux sont gratuits. L’image est réduite avant l’envoi.", de: "Kosten: Cloud-Modelle können pro Anfrage abrechnen, lokale sind kostenlos. Das Bild wird vor dem Senden verkleinert." }
+    ai_examples { en: "Try asking", zh: "试着问", tw: "試著問", ja: "質問例", ko: "질문 예시", fr: "Essayez de demander", de: "Fragen Sie zum Beispiel" }
+    ai_ex_what { en: "What is on this screen?", zh: "这张图里是什么？", tw: "這張圖裡是什麼？", ja: "この画面には何がありますか？", ko: "이 화면에 무엇이 있나요?", fr: "Qu’y a-t-il à l’écran ?", de: "Was ist auf diesem Bildschirm?" }
+    ai_ex_error { en: "How do I fix this error?", zh: "这个报错怎么解决？", tw: "這個錯誤怎麼解決？", ja: "このエラーはどう直しますか？", ko: "이 오류를 어떻게 해결하나요?", fr: "Comment corriger cette erreur ?", de: "Wie behebe ich diesen Fehler?" }
+    ai_ex_extract { en: "Extract the key fields", zh: "提取关键信息", tw: "提取關鍵資訊", ja: "重要な項目を抽出", ko: "핵심 필드 추출", fr: "Extraire les champs clés", de: "Wichtige Felder extrahieren" }
     ai_test { en: "Test connection", zh: "测试连接", tw: "測試連線", ja: "接続テスト", ko: "연결 테스트", fr: "Tester la connexion", de: "Verbindung testen" }
     ai_testing { en: "Testing…", zh: "测试中…", tw: "測試中…", ja: "テスト中…", ko: "테스트 중…", fr: "Test en cours…", de: "Teste…" }
     ai_test_ok { en: "Connection OK — the model answered.", zh: "连接正常，模型已响应。", tw: "連線正常，模型已回應。", ja: "接続 OK — モデルが応答しました。", ko: "연결 정상 — 모델이 응답했습니다.", fr: "Connexion OK — le modèle a répondu.", de: "Verbindung OK — das Modell hat geantwortet." }
@@ -1097,7 +1118,9 @@ strings! {
     mcp_tools_count { en: "Tools exposed", zh: "已暴露工具数", tw: "已暴露工具數", ja: "公開ツール数", ko: "노출된 도구 수", fr: "Outils exposés", de: "Angebotene Werkzeuge" }
 
     // ---- AI action (overlay pill, home Action Bar, panel) -----------------
-    ov_ai { en: "AI", zh: "AI 解读", tw: "AI 解讀", ja: "AI 解説", ko: "AI 해석", fr: "IA", de: "KI" }
+    ov_ai { en: "Ask AI", zh: "问 AI", tw: "問 AI", ja: "AI に聞く", ko: "AI에게 묻기", fr: "Demander à l’IA", de: "KI fragen" }
+    action_more { en: "More", zh: "更多", tw: "更多", ja: "その他", ko: "더 보기", fr: "Plus", de: "Mehr" }
+    action_more_hint { en: "More actions: edit, QR code, open folder", zh: "更多操作：编辑、二维码、打开目录", tw: "更多操作：編輯、二維碼、開啟目錄", ja: "その他の操作：編集、QR コード、フォルダーを開く", ko: "추가 작업: 편집, QR 코드, 폴더 열기", fr: "Plus d’actions : modifier, QR code, ouvrir le dossier", de: "Weitere Aktionen: Bearbeiten, QR-Code, Ordner öffnen" }
     ov_ai_hint { en: "Ask the vision model about this capture", zh: "让视觉模型解读当前截图", tw: "讓視覺模型解讀目前截圖", ja: "ビジョンモデルにこの画像を説明させる", ko: "비전 모델에게 이 캡처를 설명하게 함", fr: "Interroger le modèle de vision sur cette capture", de: "Das Vision-Modell zu dieser Aufnahme befragen" }
     ov_ai_title { en: "AI analysis", zh: "AI 解读", tw: "AI 解讀", ja: "AI 解説", ko: "AI 해석", fr: "Analyse IA", de: "KI-Analyse" }
     ov_ai_running { en: "Thinking…", zh: "思考中…", tw: "思考中…", ja: "考え中…", ko: "생각 중…", fr: "Réflexion…", de: "Denkt nach…" }

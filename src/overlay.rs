@@ -1781,18 +1781,50 @@ impl CaptureSession {
                                             action = Some(OverlayAction::StartManual);
                                         }
                                     } else {
-                                        if pill_button(ui, &p, t.ov_copy, Some(Icon::Copy), true)
+                                        // Right-to-left row: the first pill added
+                                        // lands at the far right. Adding in the
+                                        // reverse of PRIMARY_ACTIONS makes the
+                                        // on-screen order match the home Action
+                                        // Bar exactly (same labels, icons, order).
+                                        // Labels come from ui::action_spec so the
+                                        // two surfaces cannot drift.
+                                        let ocr_ok = self.ocr_available;
+                                        let translate_ok =
+                                            ocr_ok && self.prefs.translate.is_configured();
+                                        let ai_reason = match self.prefs.ai.blocked_reason() {
+                                            None => t.ov_ai_hint,
+                                            Some("off") => t.dis_ai_off,
+                                            Some("key") => t.dis_ai_key,
+                                            Some(_) => t.dis_ai_config,
+                                        };
+                                        // One label/icon source for the actions shared
+                                        // with the home result bar (P0: Action Bar unity).
+                                        let (copy_icon, copy_label) =
+                                            ui::action_spec(ui::Action::Copy, t);
+                                        let (pin_icon, pin_label) =
+                                            ui::action_spec(ui::Action::Pin, t);
+                                        let (save_icon, save_label) =
+                                            ui::action_spec(ui::Action::Save, t);
+                                        let (ocr_icon, ocr_label) =
+                                            ui::action_spec(ui::Action::Ocr, t);
+                                        let (tr_icon, tr_label) =
+                                            ui::action_spec(ui::Action::Translate, t);
+                                        let (ai_icon, ai_label) =
+                                            ui::action_spec(ui::Action::Ai, t);
+                                        let (_, upload_label) =
+                                            ui::action_spec(ui::Action::Upload, t);
+                                        // QR is the overlay-only "More" action;
+                                        // it sits at the far left of the row.
+                                        if pill_button(ui, &p, t.ov_qr, Some(Icon::Qr), false)
+                                            .on_hover_text(t.ov_qr_hint)
                                             .clicked()
                                         {
-                                            action = Some(OverlayAction::Copy);
-                                        }
-                                        if pill_button(ui, &p, t.ov_cancel, None, false).clicked() {
-                                            action = Some(OverlayAction::Cancel);
+                                            self.start_qr();
                                         }
                                         if pill_button_enabled(
                                             ui,
                                             &p,
-                                            t.ov_upload,
+                                            upload_label,
                                             None,
                                             false,
                                             self.prefs.upload_enabled,
@@ -1806,40 +1838,24 @@ impl CaptureSession {
                                         {
                                             action = Some(OverlayAction::Upload);
                                         }
-                                        if pill_button(ui, &p, t.ov_pin, Some(Icon::Pin), false)
-                                            .clicked()
-                                        {
-                                            action = Some(OverlayAction::Pin);
-                                        }
-                                        if pill_button(ui, &p, t.ov_save, Some(Icon::Save), false)
-                                            .clicked()
-                                        {
-                                            action = Some(OverlayAction::Save);
-                                        }
-                                        // Understanding stays next to Copy:
-                                        // Enter still copies (90 % of cases),
-                                        // OCR is the one-click second path.
-                                        let ocr_ok = self.ocr_available;
                                         if pill_button_enabled(
                                             ui,
                                             &p,
-                                            t.ov_ocr,
-                                            Some(Icon::Ocr),
+                                            ai_label,
+                                            Some(ai_icon),
                                             false,
-                                            ocr_ok,
-                                            if ocr_ok { t.ov_ocr_hint } else { t.dis_ocr },
+                                            self.prefs.ai.is_configured(),
+                                            ai_reason,
                                         )
                                         .clicked()
                                         {
-                                            self.start_ocr();
+                                            self.start_ai();
                                         }
-                                        let translate_ok =
-                                            ocr_ok && self.prefs.translate.is_configured();
                                         if pill_button_enabled(
                                             ui,
                                             &p,
-                                            t.ov_translate,
-                                            Some(Icon::Type),
+                                            tr_label,
+                                            Some(tr_icon),
                                             false,
                                             translate_ok,
                                             if translate_ok {
@@ -1854,35 +1870,36 @@ impl CaptureSession {
                                         {
                                             self.start_translate_flow();
                                         }
-                                        if pill_button(ui, &p, t.ov_qr, Some(Icon::Qr), false)
-                                            .on_hover_text(t.ov_qr_hint)
-                                            .clicked()
-                                        {
-                                            self.start_qr();
-                                        }
-                                        // AI sits next to the other
-                                        // "understand this image" actions and
-                                        // stays visible-but-dimmed when it is not
-                                        // configured, so the bar never reshuffles
-                                        // and the reason is one hover away.
-                                        let ai_reason = match self.prefs.ai.blocked_reason() {
-                                            None => t.ov_ai_hint,
-                                            Some("off") => t.dis_ai_off,
-                                            Some("key") => t.dis_ai_key,
-                                            Some(_) => t.dis_ai_config,
-                                        };
                                         if pill_button_enabled(
                                             ui,
                                             &p,
-                                            t.ov_ai,
-                                            Some(Icon::Ai),
+                                            ocr_label,
+                                            Some(ocr_icon),
                                             false,
-                                            self.prefs.ai.is_configured(),
-                                            ai_reason,
+                                            ocr_ok,
+                                            if ocr_ok { t.ov_ocr_hint } else { t.dis_ocr },
                                         )
                                         .clicked()
                                         {
-                                            self.start_ai();
+                                            self.start_ocr();
+                                        }
+                                        if pill_button(ui, &p, pin_label, Some(pin_icon), false)
+                                            .clicked()
+                                        {
+                                            action = Some(OverlayAction::Pin);
+                                        }
+                                        if pill_button(ui, &p, save_label, Some(save_icon), false)
+                                            .clicked()
+                                        {
+                                            action = Some(OverlayAction::Save);
+                                        }
+                                        if pill_button(ui, &p, t.ov_cancel, None, false).clicked() {
+                                            action = Some(OverlayAction::Cancel);
+                                        }
+                                        if pill_button(ui, &p, copy_label, Some(copy_icon), true)
+                                            .clicked()
+                                        {
+                                            action = Some(OverlayAction::Copy);
                                         }
                                     }
                                 },
