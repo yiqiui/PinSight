@@ -277,21 +277,22 @@ jobs:
           esac
           bash packaging/linux/make_deb.sh "$stage" "$version" "$debarch" \
             "dist/PinSight-${version}-${{ matrix.platform }}.deb"
-          # appimagetool ships an x86_64 binary; run it through qemu on arm64.
-          curl -fsSL -o /tmp/appimagetool.AppImage \
-            https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-x86_64.AppImage
-          chmod +x /tmp/appimagetool.AppImage
+          # appimagetool ships both x86_64 and aarch64 builds; download the one
+          # matching the runner so `--appimage-extract` runs natively. Using the
+          # x86_64 binary on arm64 aborts with "Exec format error" (exit 126),
+          # before make_appimage.sh is even reached.
           if [ "$debarch" = "arm64" ]; then
-            sudo apt-get update -qq && sudo apt-get install -y -qq qemu-user
+            appimage_arch="aarch64"
+          else
+            appimage_arch="x86_64"
           fi
+          curl -fsSL -o /tmp/appimagetool.AppImage \
+            "https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-${appimage_arch}.AppImage"
+          chmod +x /tmp/appimagetool.AppImage
           # appimagetool needs FUSE; extract once and run the plain binary.
           (cd /tmp && ./appimagetool.AppImage --appimage-extract >/dev/null)
           tool="/tmp/squashfs-root/AppRun"
-          runner=""
-          if [ "$debarch" = "arm64" ]; then
-            runner="qemu-x86_64"
-          fi
-          APPIMAGE_TOOL_RUNNER="$runner" bash packaging/linux/make_appimage.sh \
+          APPIMAGE_TOOL_RUNNER="" bash packaging/linux/make_appimage.sh \
             "$stage" "$version" "$debarch" \
             "dist/PinSight-${version}-${{ matrix.platform }}.AppImage" "$tool"
 
