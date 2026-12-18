@@ -6,6 +6,35 @@ All notable changes to PinSight are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- **Home is a workbench now.** A "Recent captures" strip shows up to three
+  latest shots above the tool grid; clicking one opens the annotator. The
+  first-run guide moved below the primary action so it never hides the hero.
+- **AI is explained before it is configured.** The AI settings tab opens with
+  a one-line purpose ("screenshot → copyable answer + 3 next steps, nothing is
+  clicked for you"), privacy and cost notes, three one-click example prompts,
+  and a "connect in 1 minute" setup card with a local-model shortcut.
+- **Two-section settings navigation.** Common tasks (incl. AI, moved up from
+  position eight) and System tasks are grouped like macOS/iOS grouped lists.
+- **More menu on the result Action Bar.** Edit and Open folder moved behind a
+  single More pill; Open folder disables itself until the capture is saved.
+- **Status band on the home page.** Only anomalies show (MCP off, AI not
+  connected, upload off), each one click from the settings that fix it; the
+  MCP pill is now a clickable shortcut too.
+
+### Changed
+- **One Action Bar definition for home and overlay.** Labels, icons and order
+  come from a single `ActionSpec` (Copy · Save · Pin to screen · OCR ·
+  Translate · Ask AI · Upload · More); "Pin clipboard image" vs "Pin to
+  screen" are no longer the same word.
+- **AI action renamed to "Ask AI".** The AI glyph is now a brand-native
+  "mantis compound eye + four-point star", matching the paper-cut mantis logo.
+- **Nav/page names aligned** ("History", "GIF"); gallery search says
+  "file names or text in images".
+- **Running-job card is result-oriented:** recording shows elapsed seconds +
+  an in-place Stop; long capture shows the Esc/click hint.
+
+
 ### Fixed
 - **Settings tabs were crammed into the left half of the strip.** Nine labels
   now share the full rail width evenly (instead of leaving a dead gap on the

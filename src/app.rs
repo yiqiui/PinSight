@@ -446,6 +446,8 @@ pub struct PinSightApp {
     /// i18n string breaks the moment the language changes mid-test.
     ai_test_rx: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
     ai_test_result: Option<(bool, String)>,
+    /// Whether the home result Action Bar's "More" overflow row is showing.
+    action_more_open: bool,
     /// Sender half of the MCP -> UI channel, kept so a transport can be started
     /// from the settings page without restarting the app.
     ui_tx: Sender<UiCommand>,
@@ -775,6 +777,7 @@ impl PinSightApp {
             mcp_stdio_just_stopped: false,
             ai_test_rx: None,
             ai_test_result: None,
+            action_more_open: false,
             ui_rx: Some(ui_rx),
             ui_tx,
             capture: None,
@@ -5335,7 +5338,16 @@ impl PinSightApp {
                 } else {
                     (self.tr.tr.mcp_off, p.text_weak)
                 };
-                ui::pill(ui, p, text, color);
+                // The pill is a status entry point, not a decoration: clicking
+                // it opens the AI tab where both MCP transports are configured.
+                let mcp = ui::button(ui, p, text).on_hover_text(self.tr.tr.mcp_status);
+                if mcp.clicked() {
+                    self.page = Page::Settings;
+                    self.settings_tab = SettingsTab::Ai;
+                    self.config.settings_tab = SettingsTab::Ai;
+                    let _ = self.config.save();
+                }
+                let _ = color;
             });
         });
         ui.add_space(14.0);
@@ -5497,8 +5509,16 @@ impl PinSightApp {
                 // Delete the ticked captures. The first press only arms the
                 // action (and turns the label red) so a misclick can never wipe
                 // a large selection; the second press performs it.
+                // The button and its confirm state both say how many are
+                // affected; "确认删除 N 项" is unambiguous even with a large
+                // selection, which a bare "press again" was not.
                 let del_label = if armed {
-                    format!("{} {}?", t.history_delete_sel, sel_count)
+                    format!(
+                        "{} ({})",
+                        t.history_delete_confirm_n
+                            .replace("{n}", &sel_count.to_string()),
+                        sel_count
+                    )
                 } else {
                     format!("{} ({})", t.history_delete_sel, sel_count)
                 };
@@ -6336,6 +6356,12 @@ impl PinSightApp {
         let ctx = ui.ctx().clone();
         self.page_header(ui, p, t.capture_title, t.capture_subtitle);
 
+        // One place for the capabilities that are not ready. Normal state is
+        // intentionally collapsed (no noise); only anomalies show, each with
+        // a one-click route to the settings that fixes it. Hotkey failures
+        // get their own louder card below because they break the main path.
+        self.status_band(ui, p);
+
         // Hotkey conflicts outrank everything: a shortcut that did not register
         // means the product's main path is broken, so it belongs above the fold
         // rather than in a 26 px status bar.
@@ -6355,11 +6381,6 @@ impl PinSightApp {
                     });
                 });
             });
-            ui.add_space(10.0);
-        }
-
-        if self.config.ui_prefs.home_layout_v2 && !self.config.ui_prefs.onboarding_done {
-            self.onboarding_card(ui, p);
             ui.add_space(10.0);
         }
 
@@ -6383,6 +6404,14 @@ impl PinSightApp {
                 {
                     self.begin_area(Intent::Copy, &ctx);
                 }
+                ui.add_space(14.0);
+
+                // ---- recent results: up to three, before the tool grid ----
+                // The home page is a workbench, not a bare action list: the
+                // last three captures are the "what did I just do" feedback
+                // that makes the first screen feel alive. The full gallery
+                // stays on the History page.
+                self.recent_strip(ui, p, &ctx);
                 ui.add_space(14.0);
 
                 // ---- secondary tiles, grouped by job -------------------
@@ -6493,9 +6522,65 @@ impl PinSightApp {
                     }
                 }
 
+                // Onboarding lives below the tiles so it can never cover the
+                // one primary action — a first-run hint that hides the hero
+                // defeats its own purpose.
+                if self.config.ui_prefs.home_layout_v2 && !self.config.ui_prefs.onboarding_done {
+                    ui.add_space(4.0);
+                    self.onboarding_card(ui, p);
+                    ui.add_space(10.0);
+                }
+
                 self.running_jobs_card(ui, p);
                 self.last_capture_card(ui, p);
             });
+    }
+
+    /// Up to three most-recent saved captures, as a compact thumbnail row.
+    ///
+    /// Keeps the home page result-oriented: the primary action and its recent
+    /// outputs are visible without opening the full History gallery. Clicking
+    /// a thumbnail opens it in the annotator.
+    fn recent_strip(&mut self, ui: &mut egui::Ui, p: &Palette, ctx: &egui::Context) {
+        let t = self.tr.tr;
+        let files = self.scan_history();
+        if files.is_empty() {
+            return;
+        }
+        ui::section_header(ui, p, Icon::Image, t.recent_title);
+        let gap = 12.0;
+        let count = files.len().min(3);
+        let cell =
+            ((ui.available_width() - gap * (count - 1) as f32) / count as f32).clamp(120.0, 260.0);
+        let mut to_edit: Option<std::path::PathBuf> = None;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            for f in files.iter().take(count) {
+                let Some(tex) = self.history_texture(ctx, &f.path) else {
+                    continue;
+                };
+                let h = cell * 0.62;
+                let (rect, resp) =
+                    ui.allocate_exact_size(egui::vec2(cell, h), egui::Sense::click());
+                ui::paint_thumbnail(ui.painter(), rect, &tex, p);
+                let clicked = resp.clicked();
+                let name = f
+                    .path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("")
+                    .to_string();
+                resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(name);
+                if clicked {
+                    to_edit = Some(f.path.clone());
+                }
+            }
+        });
+        if let Some(path) = to_edit {
+            self.edit_history_file(&path, ctx);
+        }
+        ui.add_space(4.0);
     }
 
     /// First-run checklist: says what to do, in order, and gets out of the way
@@ -6524,6 +6609,49 @@ impl PinSightApp {
         });
     }
 
+    /// Collapsed-by-default capability strip on the home page. Only shows
+    /// things that are off, so a fresh, fully configured profile sees nothing.
+    fn status_band(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        let t = self.tr.tr;
+        let ai_off = !self.config.ai.is_configured();
+        let upload_off = !self.config.upload.enabled;
+        let mcp_off = !self.mcp_active();
+        if !ai_off && !upload_off && !mcp_off {
+            return;
+        }
+        ui::card(ui, p, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new(t.status_band_title)
+                        .strong()
+                        .color(p.text),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui::link_button(ui, p, Icon::Settings, t.go_settings).clicked() {
+                        self.page = Page::Settings;
+                        self.settings_tab = SettingsTab::Ai;
+                        self.config.settings_tab = SettingsTab::Ai;
+                        let _ = self.config.save();
+                    }
+                });
+            });
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+                if mcp_off {
+                    ui::pill(ui, p, t.mcp_off, p.text_weak);
+                }
+                if ai_off {
+                    ui::pill(ui, p, t.status_ai_off, p.text_weak);
+                }
+                if upload_off {
+                    ui::pill(ui, p, t.status_upload_off, p.text_weak);
+                }
+            });
+        });
+        ui.add_space(10.0);
+    }
+
     /// Recording and scroll-capture progress, when either job is running.
     fn running_jobs_card(&mut self, ui: &mut egui::Ui, p: &Palette) {
         if self.record_job.is_none() && self.long_job.is_none() {
@@ -6532,38 +6660,53 @@ impl PinSightApp {
         let t = self.tr.tr;
         ui::section_header(ui, p, Icon::Info, t.activity_title);
         ui::card(ui, p, |ui| {
+            let mut stop_record = false;
             if let Some(job) = &self.record_job {
                 ui.horizontal(|ui| {
                     let (dot, _) =
                         ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
                     ui.painter().circle_filled(dot.center(), 4.0, p.danger);
+                    // Result-oriented duration, not a raw frame count.
                     ui.label(
-                        egui::RichText::new(format!(
-                            "{:.1}s · {} {}",
-                            job.started.elapsed().as_secs_f32(),
-                            job.frames,
-                            t.frames
-                        ))
+                        egui::RichText::new(
+                            t.record_duration
+                                .replace(
+                                    "{secs}",
+                                    &format!("{:.0}", job.started.elapsed().as_secs_f32()),
+                                )
+                                .replace("{frames}", &job.frames.to_string()),
+                        )
                         .color(p.text),
                     );
-                    ui.label(
-                        egui::RichText::new(job.path.display().to_string())
-                            .size(ui::scaled(ui, 11.0))
-                            .color(p.text_weak),
-                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui::button(ui, p, t.stop_recording).clicked() {
+                            stop_record = true;
+                        }
+                    });
                 });
+                ui.label(
+                    egui::RichText::new(job.path.display().to_string())
+                        .size(ui::scaled(ui, 11.0))
+                        .color(p.text_weak),
+                );
             }
             if let Some(job) = &self.long_job {
                 ui.horizontal(|ui| {
                     ui.spinner();
                     ui.label(
                         egui::RichText::new(format!(
-                            "{} · {} {} · {} {} px",
-                            t.long_running, job.frames, t.frames, job.height, t.tall
+                            "{} · {} · {} px",
+                            t.long_running, t.long_esc_hint, job.height
                         ))
                         .color(p.text),
                     );
                 });
+            }
+            if stop_record {
+                if let Some(job) = &self.record_job {
+                    job.stop();
+                    self.toast(t.stopping_recording, false);
+                }
             }
         });
         ui.add_space(16.0);
@@ -6670,6 +6813,7 @@ impl PinSightApp {
                         ui::Action::Translate => self.edit_last_with(&ctx, LastEdit::Translate),
                         ui::Action::Ai => self.edit_last_with(&ctx, LastEdit::Ai),
                         ui::Action::Upload => self.upload_last(),
+                        ui::Action::More => self.action_more_open = !self.action_more_open,
                         ui::Action::OpenFolder => {
                             if let Some(path) = self.last_saved.clone() {
                                 crate::update::reveal(&path);
@@ -6679,6 +6823,41 @@ impl PinSightApp {
                         }
                     }
                 }
+            }
+
+            // Secondary actions live behind "More" so the primary row stays at
+            // eight high-frequency pills (same set and order as the overlay).
+            if self.action_more_open {
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(5.0, 6.0);
+                    for (action, enabled, reason) in ui::more_actions(&state) {
+                        let (icon, label) = ui::action_spec(action, t);
+                        let enabled = enabled
+                            && (action != ui::Action::OpenFolder || self.last_saved.is_some());
+                        let reason = if action == ui::Action::OpenFolder && !enabled {
+                            t.open_folder_unsaved
+                        } else {
+                            reason
+                        };
+                        if ui::action_button_dimmed(
+                            ui, p, icon, label, false, enabled, !enabled, reason,
+                        )
+                        .clicked()
+                        {
+                            self.action_more_open = false;
+                            match action {
+                                ui::Action::Edit => self.edit_last_with(&ctx, LastEdit::Annotate),
+                                ui::Action::OpenFolder => {
+                                    if let Some(path) = self.last_saved.clone() {
+                                        crate::update::reveal(&path);
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                });
             }
 
             if let Some(path) = self.last_saved.clone() {
@@ -7020,18 +7199,32 @@ impl PinSightApp {
         let t = self.tr.tr;
         self.page_header(ui, p, t.settings_title, t.settings_subtitle);
 
-        let tabs: [(SettingsTab, &str); 9] = [
+        // Two-section IA: the six tasks people touch daily sit together with
+        // AI (moved up from position eight so it can actually be found), while
+        // Updates / About are grouped as occasional system tasks. Matches the
+        // grouped list pattern in macOS Settings and iOS.
+        let common: [(SettingsTab, &str); 7] = [
             (SettingsTab::General, t.tab_general),
             (SettingsTab::Appearance, t.tab_appearance),
             (SettingsTab::Capture, t.tab_capture),
             (SettingsTab::Pins, t.tab_pins),
             (SettingsTab::Output, t.tab_output),
             (SettingsTab::Controls, t.tab_controls),
-            (SettingsTab::Updates, t.tab_updates),
             (SettingsTab::Ai, t.tab_ai),
+        ];
+        let system: [(SettingsTab, &str); 2] = [
+            (SettingsTab::Updates, t.tab_updates),
             (SettingsTab::About, t.tab_about),
         ];
-        if let Some(tab) = ui::tabs(ui, p, self.settings_tab, &tabs) {
+        if let Some(tab) = ui::tabs_grouped(
+            ui,
+            p,
+            self.settings_tab,
+            &common,
+            &system,
+            t.settings_group_common,
+            t.settings_group_system,
+        ) {
             if tab != self.settings_tab {
                 self.settings_tab = tab;
                 // Remember the slice so the next launch opens here too.
@@ -9601,8 +9794,83 @@ impl PinSightApp {
     fn ai_tab(&mut self, ui: &mut egui::Ui, p: &Palette) {
         let t = self.tr.tr;
 
+        // ---- "What does AI actually do?" -------------------------------
+        // The single most common misread of this feature is that "AI
+        // analysis" means PinSight will act on the screenshot. It will not:
+        // it sends the image to a vision model and returns a copyable answer.
+        // Say that in one sentence, plus the privacy and cost boundary, before
+        // any API fields — matching how a permission sheet leads with purpose.
         ui::card(ui, p, |ui| {
             ui::section_header(ui, p, Icon::Ai, t.sec_ai);
+            ui.add_space(8.0);
+            ui.label(
+                egui::RichText::new(t.ai_purpose)
+                    .size(ui::scaled(ui, 12.0))
+                    .color(p.text),
+            );
+            ui.add_space(6.0);
+            for line in [t.ai_privacy, t.ai_billing] {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("•").color(p.accent));
+                    ui.label(
+                        egui::RichText::new(line)
+                            .size(ui::scaled(ui, 11.5))
+                            .color(p.text_weak),
+                    );
+                });
+            }
+            ui.add_space(6.0);
+            // Three ready-made questions remove the blank-prompt problem: a
+            // user who is unsure what to type can click one and see value.
+            ui.label(
+                egui::RichText::new(t.ai_examples)
+                    .size(ui::small_size(ui))
+                    .color(p.text_weak),
+            );
+            ui.horizontal_wrapped(|ui| {
+                for prompt in [t.ai_ex_what, t.ai_ex_error, t.ai_ex_extract] {
+                    if ui::button(ui, p, prompt).clicked() {
+                        self.config.ai.prompt = prompt.to_string();
+                        let _ = self.config.save();
+                    }
+                }
+            });
+        });
+
+        ui.add_space(12.0);
+
+        // ---- Setup card: only while there is nothing to call -------------
+        // An unconfigured AI tab used to be a wall of disabled fields. This
+        // card says what to do in three steps; the fields remain below for
+        // people who already know what they are doing.
+        if !self.config.ai.is_configured() {
+            ui::card(ui, p, |ui| {
+                ui.label(
+                    egui::RichText::new(t.ai_setup_title)
+                        .size(ui::scaled(ui, 13.0))
+                        .strong()
+                        .color(p.text),
+                );
+                ui.add_space(6.0);
+                ui::step_row(ui, p, 1, t.ai_setup_step1);
+                ui::step_row(ui, p, 2, t.ai_setup_step2);
+                ui::step_row(ui, p, 3, t.ai_setup_step3);
+                ui.add_space(6.0);
+                if ui::button(ui, p, t.ai_setup_local).clicked() {
+                    // Local-first: Ollama's default endpoint, OpenAI protocol.
+                    self.config.ai.base_url = "http://127.0.0.1:11434/v1".into();
+                    self.config.ai.model = "llava".into();
+                    self.config.ai.provider = "openai".into();
+                    self.config.ai.api_key.clear();
+                    self.ai_test_result = None;
+                    let _ = self.config.save();
+                }
+            });
+            ui.add_space(12.0);
+        }
+
+        ui::card(ui, p, |ui| {
+            ui::section_header(ui, p, Icon::Settings, t.ai_preset);
             ui.add_space(8.0);
 
             ui::field_row(ui, p, t.ai_enabled, |ui| {
