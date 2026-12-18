@@ -181,10 +181,9 @@ fn main() -> eframe::Result {
         .with_inner_size(initial_size)
         .with_min_inner_size(config::WINDOW_MIN)
         .with_app_id("pinsight")
-        // The custom title bar replaces the OS caption with a theme-matching
-        // one. When it is off, keep the native frame (the user can switch at
-        // any time in Settings → Appearance; `Decorations` is applied live).
-        .with_decorations(!config.ui_prefs.custom_titlebar);
+        // PinSight always uses its own theme-matching title bar; the OS caption
+        // is hidden in every window state so the chrome never changes style.
+        .with_decorations(false);
     if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")) {
         viewport = viewport.with_icon(std::sync::Arc::new(icon));
     }

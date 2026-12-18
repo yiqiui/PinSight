@@ -57,7 +57,7 @@ cargo build --release
 | **后续动作** | 贴到屏幕（分组、热键、点击穿透）、OCR、翻译、上传（本地/HTTP）、取色、二维码 |
 | **AI** | 对截图「问 AI」，支持 OpenAI 兼容 / Claude / Gemini，编辑器内追问、CLI 与 MCP `ai_analyze` |
 | **自动化** | 11 个 MCP 工具（截图、贴图、OCR、分析…），stdio + 带鉴权本机 HTTP；无界面 CLI |
-| **体验** | 深/浅/跟随系统主题、液态玻璃、强调色、8–16 pt 字号、7 种语言、自绘标题栏、三平台托盘、开机自启、便携模式 |
+| **体验** | 深/浅/跟随系统主题、液态玻璃、强调色、8–16 pt 字号、7 种语言、统一主题标题栏、三平台托盘、开机自启、便携模式 |
 
 完整能力与配置说明见 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) 与 `config.example.json`。
 
