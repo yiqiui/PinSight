@@ -424,20 +424,42 @@ def github_releases():
     return published, latest
 
 
-def download(url: str, dest: str, expect_size: int) -> str:
-    """Download to dest; returns the sha256 hex digest."""
-    digest, written = hashlib.sha256(), 0
-    req = urllib.request.Request(url, headers={"User-Agent": "pinsight-mirror"})
-    with urllib.request.urlopen(req, timeout=600) as resp, open(dest, "wb") as out:
-        while True:
-            chunk = resp.read(CHUNK)
-            if not chunk:
-                break
-            out.write(chunk)
-            digest.update(chunk)
-    if written != expect_size:
-        fail(f"{os.path.basename(dest)}: downloaded {written} bytes, GitHub reports {expect_size}")
-    return digest.hexdigest()
+def download(asset_id: str, dest: str, expect_size: int) -> str:
+    """Download a release asset to dest; returns the sha256 hex digest.
+
+    Use the authenticated GitHub API asset endpoint, NOT `browser_download_url`:
+    the latter redirects to an object store that resets the connection on the
+    shared CNB runner IP (observed as `downloaded 0 bytes`). Even the API path
+    can transiently return a short/empty body on that redirect, so retry a few
+    times with a fresh request and keep only a complete download. Authenticated
+    calls count against the 5000/hour quota instead of the anonymous 60.
+    """
+    url = f"https://api.github.com/repos/{GITHUB_SLUG}/releases/assets/{asset_id}"
+    last = 0
+    for attempt in range(1, 6):
+        digest = hashlib.sha256()
+        written = 0
+        try:
+            req = urllib.request.Request(
+                url, headers={**github_headers(), "Accept": "application/octet-stream"}
+            )
+            with urllib.request.urlopen(req, timeout=600) as resp, open(dest, "wb") as out:
+                while True:
+                    chunk = resp.read(CHUNK)
+                    if not chunk:
+                        break
+                    out.write(chunk)
+                    digest.update(chunk)
+                    written += len(chunk)
+            if written == expect_size:
+                return digest.hexdigest()
+            last = written
+            log(f"download {os.path.basename(dest)}: attempt {attempt} got {written}/{expect_size} bytes, retrying")
+        except (urllib.error.URLError, ConnectionError, OSError) as err:
+            last = 0
+            log(f"download {os.path.basename(dest)}: attempt {attempt} failed ({err}), retrying")
+        time.sleep(min(attempt * 3, 15))
+    fail(f"{os.path.basename(dest)}: downloaded {last} bytes, GitHub reports {expect_size}")
 
 
 def upload_asset(release_id: str, name: str, path: str, size: int) -> None:
@@ -520,7 +542,7 @@ def mirror_releases(dry_run: bool) -> None:
             try:
                 dest = os.path.join(tmpdir, name)
                 log(f"releases: {tag}/{name} <- GitHub ({size} bytes)")
-                digest = download(asset["browser_download_url"], dest, size)
+                digest = download(asset["id"], dest, size)
                 if gh_digest and digest != gh_digest:
                     fail(f"{name}: sha256 {digest} != GitHub's {gh_digest}")
                 upload_asset(existing["id"], name, dest, size)
