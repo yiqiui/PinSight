@@ -1827,6 +1827,42 @@ mod tests {
     }
 
     #[test]
+    fn http_preflight_never_grants_cross_origin_reads() {
+        use std::io::{Read as _, Write as _};
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let handle = super::start_http(
+            tx,
+            std::env::temp_dir(),
+            0,
+            super::new_counter(),
+            false,
+            None,
+        )
+        .unwrap();
+        // A browser's CORS preflight for a JSON POST. It carries an `Origin`
+        // and asks for `Authorization`; the loopback server must answer without
+        // any Access-Control-* header, so the browser never proceeds and never
+        // lets a page read a screenshot. No bearer token is presented here on
+        // purpose: OPTIONS is unauthenticated but must stay harmless.
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", handle.port)).unwrap();
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+            .unwrap();
+        let req = format!(
+            "OPTIONS /mcp HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nOrigin: https://evil.example\r\nAccess-Control-Request-Method: POST\r\nAccess-Control-Request-Headers: authorization,content-type\r\nContent-Length: 0\r\n\r\n",
+            handle.port
+        );
+        stream.write_all(req.as_bytes()).unwrap();
+        let mut raw = String::new();
+        stream.read_to_string(&mut raw).unwrap();
+        let lower = raw.to_ascii_lowercase();
+        assert!(!lower.contains("access-control-allow-origin"), "{raw}");
+        assert!(!lower.contains("access-control-allow-headers"), "{raw}");
+        assert!(!lower.contains("access-control-allow-credentials"), "{raw}");
+        handle.stop();
+    }
+
+    #[test]
     fn http_endpoint_reports_a_busy_port_instead_of_panicking() {
         let (tx, _rx) = std::sync::mpsc::channel();
         let first = super::start_http(
