@@ -35,11 +35,12 @@ jobs:
       - name: Test
         run: cargo test --all-targets
 
-      - name: Audit dependencies (informational)
-        run: |
-          cargo install cargo-audit --locked --version 0.21.2
-          cargo audit || echo "cargo audit reported advisories (see above)"
+      - name: Audit dependencies (informational, opt-in)
+        if: ${{ vars.RUN_CARGO_AUDIT == '1' }}
         continue-on-error: true
+        run: |
+          cargo install cargo-audit --locked --version 0.22.0
+          cargo audit || echo "cargo audit reported advisories (see above)"
       - name: Build release
         run: cargo build --release
 

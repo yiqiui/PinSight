@@ -61,13 +61,13 @@
       script: cargo test --all-targets
     - name: cargo audit (dependency CVEs, informational)
       script: |
-        # Informational: surface dependency advisories without breaking the
-        # build on a transitive advisory we cannot fix in this release.
-        (cargo install cargo-audit --locked --version 0.21.2 >/dev/null 2>&1 || true)
-        if command -v cargo-audit >/dev/null 2>&1; then
+        # Informational only. Install is behind a flag so a normal push does
+        # not spend ~2 minutes compiling a tool that cannot fix the report.
+        if [ "${RUN_CARGO_AUDIT:-0}" = "1" ]; then
+          cargo install cargo-audit --locked --version 0.22.0
           cargo audit || echo "cargo audit reported advisories (see above)"
         else
-          echo "cargo-audit unavailable; skipped"
+          echo "cargo audit skipped (set RUN_CARGO_AUDIT=1 to enable)"
         fi
     - name: cargo build --release
       script: cargo build --release
