@@ -622,9 +622,15 @@ pub fn apply(
         // never be consulted. `insert(0, ..)` in reverse order leaves the
         // chain as main -> ko -> sym -> defaults.
         for (name, bytes) in embedded.iter().rev() {
+            // Keep the embedded faces mapped from the binary instead of copying
+            // them to the heap: three faces are ~640 KB, and every idle tray
+            // process pays that private-dirty cost. `FontData::from_blob` takes
+            // an `Arc<dyn AsRef<[u8]>>`, and `&'static [u8]` already satisfies
+            // it, so no allocation or copy is involved.
+            let blob: Arc<dyn AsRef<[u8]> + Send + Sync> = Arc::new(*bytes);
             defs.font_data.insert(
                 name.to_string(),
-                Arc::new(egui::FontData::from_owned(bytes.to_vec())),
+                Arc::new(egui::FontData::from_blob(blob, 0)),
             );
             if let Some(family) = defs.families.get_mut(&egui::FontFamily::Proportional) {
                 family.insert(0, name.to_string());
