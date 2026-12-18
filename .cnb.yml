@@ -6,16 +6,18 @@
 #   1. CI   - fmt / clippy -D warnings / test / release build on Linux, both
 #             amd64 and arm64. This is the only place the Linux + ARM64 build is
 #             actually verified: GitHub's CI job is windows-latest only.
-#   2. Sync - both directions of the mirror, from here: pulls GitHub's main and
-#             tags, pushes CNB's main and tags back to GitHub with
-#             GITHUB_SYNC_TOKEN (imported below). A commit on either side
-#             reaches the other without anybody pushing twice. A CNB push
-#             triggers it directly; a GitHub push calls the OPENAPI (see the
-#             sync job in .github/workflows/ci.yml) to fire api_trigger_sync.
+#   2. Sync - code both ways, Releases one way (GitHub -> CNB): pulls GitHub's
+#             main and tags, mirrors GitHub Releases + assets into CNB, then
+#             pushes CNB's main and tags back to GitHub with GITHUB_SYNC_TOKEN
+#             (imported below). A commit on either side reaches the other
+#             without anybody pushing twice. A CNB push triggers it directly;
+#             a GitHub push calls the OPENAPI (see .github/workflows/ci.yml)
+#             to fire api_trigger_sync.
 #
-# Only source + tags cross over. Releases and the six platform packages stay
-# exactly where release.yml builds them (GitHub) - the mirror does not copy
-# binaries, and CNB has no upload path that competes.
+# Code flows both ways; Releases only GitHub -> CNB. release.yml on GitHub is
+# the single place a Release is produced - the mirror copies its notes and
+# six platform packages into CNB instead of competing. to-github never pushes
+# a Release back, so there is no "which side wins" question for Releases.
 #
 # Cost note: every push runs two CI pipelines, both capped at 4 CPUs. Sync runs
 # on 1 CPU and is a fetch-and-compare that costs almost nothing when the two
@@ -105,10 +107,10 @@
 
 # ------------------------------------------------------------ sync pieces
 
-# Only code and tags are mirrored - not Releases, not build artefacts. The six
-# platform packages are built and published by GitHub's own release.yml, and
-# that is the only place they live; CNB keeps its own CI (below) and its own
-# copy of the source.
+# Code is mirrored both ways; Releases are mirrored GitHub -> CNB only. The
+# six platform packages are built and published by GitHub's own release.yml,
+# and the release stage copies them (notes + assets) into a CNB Release;
+# to-github never pushes a Release back. CNB keeps its own CI (below).
 #
 # The GitHub half of the mirror needs GITHUB_SYNC_TOKEN: a fine-grained PAT for
 # github.com/yiqiui/PinSight with "Contents: read and write" plus (because the
@@ -146,7 +148,18 @@
         set -e
         # The platform clone is shallow for some events; merges need history.
         if [ -f .git/shallow ]; then git fetch --unshallow origin || true; fi
-        python3 tools/sync_mirror.py --direction to-cnb
+        python3 tools/sync_mirror.py --direction to-cnb --no-releases
+
+    # One-way: GitHub -> CNB. `imports` is here for the API quota, not the
+    # download: anonymous api.github.com is 60 calls/hour per runner IP (shared
+    # by every build here), which is how CNB's old Releases silently fell behind.
+    # With GITHUB_SYNC_TOKEN it is 5000/hour and a refusal fails the stage.
+    - name: mirror GitHub Releases into CNB
+      imports:
+        - https://cnb.cool/yiqiui/pinsight-secrets/-/blob/main/github-sync.yml
+      script: |
+        set -e
+        python3 tools/sync_mirror.py --direction to-cnb --no-code
 
     # Same container as the pull stage above, so this pushes the merge it may
     # have just created - which is how a commit that only existed on GitHub ends
