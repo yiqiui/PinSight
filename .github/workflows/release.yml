@@ -160,7 +160,7 @@ jobs:
         run: |
           set -euo pipefail
           ok=0
-          for attempt in 1 2 3; do
+          for attempt in 1 2 3 4 5; do
             if sudo apt-get update && sudo apt-get install -y \
               gcc \
               libgtk-3-dev \
@@ -179,11 +179,11 @@ jobs:
               ok=1
               break
             fi
-            echo "apt-get install attempt $attempt failed (transient mirror?); retrying in 20s"
-            sleep 20
+            echo "apt-get install attempt $attempt failed (transient mirror?); retrying in $((attempt * 15))s"
+            sleep $((attempt * 15))
           done
           if [ "$ok" -ne 1 ]; then
-            echo "::error::apt-get install failed after 3 attempts"
+            echo "::error::apt-get install failed after 5 attempts"
             exit 1
           fi
 
