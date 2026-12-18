@@ -57,7 +57,7 @@ Pins survive a restart and snap to screen edges; double-click a voice pin to pla
 | **Act on it** | Pin to screen (groups, hotkeys, click-through), OCR, translate, upload (local/HTTP), colour picker, QR scan |
 | **AI** | "Ask AI" on the screenshot via OpenAI-compatible / Claude / Gemini, in-editor follow-up, CLI and MCP `ai_analyze` |
 | **Automate** | 11 MCP tools (capture, pin, OCR, analyze…), stdio + authenticated loopback HTTP; headless CLI |
-| **Comfort** | Dark/light/system themes, liquid-glass look, accents, 8–16 pt fonts, 7 languages, custom title bar, tray on all platforms, run-at-startup, portable mode |
+| **Comfort** | Dark/light/system themes, liquid-glass look, accents, 8–16 pt fonts, 7 languages, built-in themed title bar, tray on all platforms, run-at-startup, portable mode |
 
 Full capability and configuration details live in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) and `config.example.json`.
 

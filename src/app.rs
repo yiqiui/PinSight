@@ -7472,14 +7472,6 @@ impl PinSightApp {
                     self.apply_theme(&ctx);
                 }
             });
-            ui::field_row(ui, p, t.custom_titlebar, |ui| {
-                let mut bar = self.config.ui_prefs.custom_titlebar;
-                if ui::toggle(ui, p, &mut bar).changed() {
-                    self.config.ui_prefs.custom_titlebar = bar;
-                    let _ = self.config.save();
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(!bar));
-                }
-            });
             ui::field_row(ui, p, t.start_fullscreen, |ui| {
                 let mut full = self.config.ui_prefs.start_fullscreen;
                 if ui::toggle(ui, p, &mut full).changed() {
@@ -7491,7 +7483,7 @@ impl PinSightApp {
             ui.horizontal(|ui| {
                 ui.add_space(ui::field_label_width(ui.available_width()) + 8.0);
                 ui.label(
-                    egui::RichText::new(t.custom_titlebar_hint)
+                    egui::RichText::new(t.titlebar_hint)
                         .size(ui::scaled(ui, 11.0))
                         .color(p.text_weak),
                 );
@@ -11760,17 +11752,14 @@ impl eframe::App for PinSightApp {
         }
         let rail_fill = p.rail_fill();
 
-        // Custom title bar: a theme-matching strip in place of the OS caption.
-        // It must be a top panel so it spans the full window width above the
-        // nav rail, exactly like macOS / Windows title bars.
-        let custom_bar = self.config.ui_prefs.custom_titlebar;
-        if custom_bar {
-            egui::Panel::top("pinsight-titlebar")
-                .exact_size(ui::title_bar_height(ui))
-                .show_separator_line(false)
-                .frame(egui::Frame::NONE.fill(rail_fill))
-                .show(ui, |ui| self.custom_title_bar(ui, &p));
-        }
+        // One consistent, theme-matching bar in every window state. There is
+        // deliberately no toggle: a system-looking caption next to our own
+        // surfaces was the "old-fashioned" strip users objected to.
+        egui::Panel::top("pinsight-titlebar")
+            .exact_size(ui::title_bar_height(ui))
+            .show_separator_line(false)
+            .frame(egui::Frame::NONE.fill(rail_fill))
+            .show(ui, |ui| self.custom_title_bar(ui, &p));
 
         egui::Panel::left("pinsight-nav")
             .exact_size(92.0)
@@ -11800,11 +11789,16 @@ impl eframe::App for PinSightApp {
                     .inner_margin(egui::Margin::symmetric(20, 16)),
             )
             .show(ui, |ui| {
-                // Cap the reading column and centre it. Without the cap a
-                // maximised window stretches every row into a thin ribbon:
-                // label pinned to the far left, one switch pinned to the far
-                // right, 900 px of nothing in between.
-                let width = ui.available_width().min(720.0);
+                // Fullscreen must use the whole canvas: cap the reading
+                // column in a normal window, but let it fill the display in
+                // fullscreen. Keeping the 720 pt cap there leaves wide empty
+                // borders and cards that look pasted onto the desktop.
+                let fullscreen = ui.input(|i| i.viewport().fullscreen).unwrap_or(false);
+                let width = if fullscreen {
+                    ui.available_width()
+                } else {
+                    ui.available_width().min(720.0)
+                };
                 let height = ui.available_height();
                 ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
                     ui.allocate_ui_with_layout(
@@ -11830,9 +11824,7 @@ impl eframe::App for PinSightApp {
 
         // Frameless resize grips are interaction-only (no painting) and must
         // be registered after the panels so they sit on top at the edges.
-        if custom_bar {
-            self.window_resize_grips(ui);
-        }
+        self.window_resize_grips(ui);
 
         if let Some(toast) = &self.toast {
             if toast.at.elapsed() > toast_lifetime(toast.error, toast.undo.is_some()) {
