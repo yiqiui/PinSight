@@ -277,6 +277,7 @@
     "home_layout_v2": true,
     "window_size": null,
     "liquid_glass": false,
-    "custom_titlebar": true
+    "custom_titlebar": true,
+    "start_fullscreen": false
   }
 }
