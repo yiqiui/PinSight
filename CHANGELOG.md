@@ -6,6 +6,20 @@ All notable changes to PinSight are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- **Liquid glass toggle was a no-op.** It only styled egui's stock widgets,
+  while PinSight paints its own cards, tiles and nav rail. A pre-blended glass
+  palette now tints every hand-painted surface (cooler translucent sheets,
+  hairline sheen, accent edge glow) in both light and dark themes, with WCAG AA
+  text contrast preserved.
+- **First click on History sometimes did nothing.** Nav-rail buttons now use an
+  id keyed to the entry instead of the layout cursor, so the press and release
+  belong to the same widget even while the first frame's font layout settles.
+- **Settings tabs wrapped/clipped at 16 pt.** The 9-tab strip now scales its
+  font to fit the column instead of breaking labels onto two lines; the liquid
+  glass hint moved to its own caption row so it no longer overlaps the switch.
+
+
 ### Security
 - **MCP HTTP now requires a bearer token and rejects foreign `Host`s.** Any
   local process (or a web page via DNS rebinding) could previously call

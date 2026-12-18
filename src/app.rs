@@ -5303,6 +5303,13 @@ impl PinSightApp {
 
     fn page_header(&mut self, ui: &mut egui::Ui, p: &Palette, title: &str, subtitle: &str) {
         ui.horizontal(|ui| {
+            // A short accent rule reads as a section marker in macOS Settings
+            // and iOS grouped lists, without the heavy bordered header panels
+            // that made the old pages look like debug forms.
+            let (bar, _) =
+                ui.allocate_exact_size(egui::vec2(3.0, ui::scaled(ui, 34.0)), egui::Sense::hover());
+            ui.painter().rect_filled(bar, 1.5, p.accent);
+            ui.add_space(10.0);
             ui.vertical(|ui| {
                 ui.label(
                     egui::RichText::new(title)
@@ -7073,6 +7080,11 @@ impl PinSightApp {
                     self.config.ui_prefs.liquid_glass = glass;
                     self.apply_theme(&ctx);
                 }
+            });
+            // The hint is a full-width caption, not part of the control column:
+            // at large font sizes it used to overlap the row label and toggle.
+            ui.horizontal(|ui| {
+                ui.add_space((ui.available_width() * 0.42).clamp(110.0, 300.0) + 8.0);
                 ui.label(
                     egui::RichText::new(t.liquid_glass_hint)
                         .size(ui::scaled(ui, 11.0))
@@ -11204,10 +11216,17 @@ impl eframe::App for PinSightApp {
         }
 
         let mut p = Palette::current(&ctx, self.config.accent, self.config.accent_custom);
+        // Liquid glass changes every custom-painted card, tile and nav pill,
+        // not just egui's stock buttons. `apply()` installs the matching
+        // stock-widget styling once per theme; this attaches the pre-blended
+        // surface colours used by our own widgets on every frame.
+        if self.config.ui_prefs.liquid_glass {
+            p = p.with_glass();
+        }
 
         // A wallpaper goes down first so every panel below paints over it.
-        let glass = self.has_background();
-        if glass {
+        let wallpaper = self.has_background();
+        if wallpaper {
             // Frost the surfaces so the wallpaper shows *through* them instead
             // of being hidden behind opaque cards — but keep them near-opaque:
             // heavy transparency bleeds busy photo detail behind the text and
@@ -11218,11 +11237,7 @@ impl eframe::App for PinSightApp {
             p.card_hover = theme::with_alpha(p.card_hover, 252);
             self.paint_background(ui, &p);
         }
-        let rail_fill = if glass {
-            theme::with_alpha(p.rail, 246)
-        } else {
-            p.rail
-        };
+        let rail_fill = p.rail_fill();
 
         egui::Panel::left("pinsight-nav")
             .exact_size(92.0)
@@ -11248,17 +11263,7 @@ impl eframe::App for PinSightApp {
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::NONE
-                    .fill(if glass {
-                        // A translucent plate under the whole content column:
-                        // page titles and the tab strip draw directly on the
-                        // panel (not on cards), so without it they sit naked
-                        // on the wallpaper and become hard to read. The plate
-                        // still leaves ~40 % of the image visible in the
-                        // margins, on top of the dim veil.
-                        theme::with_alpha(p.bg, 150)
-                    } else {
-                        p.bg
-                    })
+                    .fill(p.page_fill())
                     .inner_margin(egui::Margin::symmetric(20, 16)),
             )
             .show(ui, |ui| {
