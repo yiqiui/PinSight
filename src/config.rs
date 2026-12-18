@@ -674,10 +674,10 @@ pub struct UiPrefs {
     /// palette and the app's own icon. On by default; can be turned off for
     /// the platform-native window frame.
     ///
-    /// No field-level `#[serde(default)]`: that would yield `false` for an
-    /// existing config that predates this key, silently keeping the old OS
-    /// caption. The struct-level `#[serde(default)]` uses `UiPrefs::default()`
-    /// so a missing key correctly opts into the new bar.
+    /// Kept for backwards compatibility with older config files. The bar is
+    /// now always on (there is no toggle), so this value is only deserialized
+    /// and never read; existing configs remain loadable without migration.
+    #[allow(dead_code)]
     pub custom_titlebar: bool,
     /// Start the main window fullscreen. Useful on a single-display desk where
     /// the capture workflow wants the whole screen; Escape leaves fullscreen.
