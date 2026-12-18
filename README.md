@@ -327,6 +327,9 @@ Two other shapes:
   window-backed tools (`capture_screenshot`, `pin_image`, `get_status`, …) work over stdio.
 - Settings → AI → **Start the stdio server with the GUI** (`mcp_enabled`) — the same thing without
   having to pass a flag, so a client that launches PinSight normally gets the tools.
+  This switch takes effect immediately: turning it off flips the MCP pill in the header to "MCP
+  off" without a restart. An already-connected stdio client keeps its session until its own
+  process exits.
 
 Over stdio the window-backed tools need the GUI: without it they fail at once with a message that
 says so (they do not hang out a reply timeout).

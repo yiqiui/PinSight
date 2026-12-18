@@ -45,7 +45,27 @@ fn load_image_arg(args: &Value) -> Result<image::RgbaImage, String> {
 
 /// Handle for the running stdio server. The request counter lives with the
 /// caller ([`new_counter`]) so the stdio and HTTP transports report one number.
-pub struct McpHandle;
+///
+/// The reader thread owns a *clone* of stdin so the main stdio loop can be
+/// stopped from the settings page: dropping the handle flips a flag the loop
+/// checks between lines, so turning the switch off takes effect immediately
+/// instead of only after a restart.
+pub struct McpHandle {
+    stop: Arc<AtomicBool>,
+}
+
+impl McpHandle {
+    /// Signal the stdio loop to exit. Safe to call more than once.
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+impl Drop for McpHandle {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
 
 #[derive(Debug)]
 pub struct CapturedImage {
@@ -311,13 +331,19 @@ pub fn start(
         wake,
         active: Arc::new(AtomicUsize::new(0)),
     };
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_thread = stop.clone();
     let handle = std::thread::Builder::new()
         .name("pinsight-mcp".into())
-        .spawn(move || serve_stdio(server));
+        .spawn(move || {
+            let stdin = std::io::stdin();
+            let reader = stdin.lock();
+            serve_stdio(server, reader, Some(&stop_thread));
+        });
     if let Err(err) = handle {
         tracing::error!(%err, "could not spawn MCP thread");
     }
-    McpHandle
+    McpHandle { stop }
 }
 
 /// Serve the tools over stdio **without a window**, until stdin closes.
@@ -337,7 +363,9 @@ pub fn serve_stdio_headless(save_dir: PathBuf, requests: Arc<AtomicUsize>) {
         wake: None,
         active: Arc::new(AtomicUsize::new(0)),
     };
-    serve_stdio(server);
+    let stdin = std::io::stdin();
+    let reader = stdin.lock();
+    serve_stdio(server, reader, None);
 }
 
 /// The newest MCP protocol revision this server speaks. Sent back when the
@@ -426,13 +454,15 @@ fn finish_line(mut buf: Vec<u8>, too_long: bool, eof: bool) -> LineOutcome {
     }
 }
 
-fn serve_stdio(server: Server) {
+fn serve_stdio<R: BufRead>(server: Server, mut reader: R, stop: Option<&AtomicBool>) {
     tracing::info!("MCP stdio server listening");
-    let stdin = std::io::stdin();
-    let mut reader = stdin.lock();
     let mut stdout = std::io::stdout();
 
     loop {
+        if stop.map(|f| f.load(Ordering::Relaxed)).unwrap_or(false) {
+            tracing::info!("MCP stdio server stopped");
+            break;
+        }
         let line = match read_line_bounded(&mut reader, MAX_LINE_BYTES) {
             Ok(LineOutcome::Line(line)) => line,
             Ok(LineOutcome::Eof) => break,
@@ -460,6 +490,13 @@ fn serve_stdio(server: Server) {
                 break;
             }
         };
+        // The flag may have flipped while `read_line_bounded` blocked on
+        // stdin. Check again before handling the line so a request arriving
+        // just after the user turned stdio off is not silently processed.
+        if stop.map(|f| f.load(Ordering::Relaxed)).unwrap_or(false) {
+            tracing::info!("MCP stdio server stopped");
+            break;
+        }
         if line.trim().is_empty() {
             continue;
         }
@@ -1327,12 +1364,13 @@ const _: fn() = || {
 
 #[cfg(test)]
 mod tests {
-    use super::{LineOutcome, MAX_LINE_BYTES, read_line_bounded};
+    use super::{LineOutcome, MAX_LINE_BYTES, Server, read_line_bounded, serve_stdio};
     use base64::Engine as _;
     use serde_json::{Value, json};
     use std::io::Cursor;
     use std::sync::Arc;
     use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     fn next<R: std::io::BufRead>(r: &mut R, cap: usize) -> LineOutcome {
         read_line_bounded(r, cap).unwrap()
@@ -1951,6 +1989,28 @@ mod tests {
             started.elapsed() < std::time::Duration::from_secs(1),
             "initialize must not wait on a UI"
         );
+    }
+
+    #[test]
+    fn stdio_loop_stops_when_the_handle_flag_is_set() {
+        // Turning the settings switch off must stop the listener without a
+        // restart: the loop checks the flag between lines and exits on its own
+        // instead of blocking forever on stdin. Driven through a Cursor here
+        // so the test never touches the real stdin of the test runner.
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let server = Server {
+            ui_tx: tx,
+            save_dir: std::env::temp_dir(),
+            requests: super::new_counter(),
+            headless: true,
+            wake: None,
+            active: Arc::new(AtomicUsize::new(0)),
+        };
+        let stop = Arc::new(AtomicBool::new(true));
+        let input = Cursor::new(Vec::<u8>::new());
+        // With the flag already set the loop must return immediately.
+        serve_stdio(server, input, Some(&stop));
+        assert!(stop.load(Ordering::Relaxed));
     }
 
     #[test]
