@@ -7,11 +7,13 @@ All notable changes to PinSight are documented here. The format follows
 ## [Unreleased]
 
 ### Added
-- **Custom title bar.** The main window now draws a theme-matching title bar
-  (app mark, drag-to-move, double-click maximize, minimize/maximize/close,
-  resize grips) in place of the OS caption — the one piece that still looked
-  "from last century" next to the rest of the UI. On by default; toggle in
-  Settings → Appearance ("Custom title bar") to restore the native frame.
+- **Custom title bar.** The main window now draws a calm, theme-matching title
+  bar (flat app mark, drag-to-move, double-click fullscreen, minimize/fullscreen/
+  close, resize grips) in place of the OS caption — the one piece that still
+  looked "from last century" next to the rest of the UI. On by default; toggle
+  in Settings → Appearance ("Custom title bar") to restore the native frame.
+- **Start fullscreen.** Settings → Appearance → "Start fullscreen" opens the
+  main window without the desktop frame; the title bar exits fullscreen.
 - **Two P0 regressions locked down in CI.** The `&'static mut PinCtx` modal
   re-entrancy guard test now runs on every platform instead of Windows-only;
   a new MCP HTTP test asserts CORS preflight never emits `Access-Control-*`
