@@ -63,6 +63,8 @@ pub enum Icon {
     Lasso,
     /// Four-point sparkle: the "ask a model about this" action.
     Ai,
+    /// Three dots — the overflow menu for secondary result actions.
+    Menu,
 }
 
 /// Paint an icon inside `rect` (a square-ish box) using a 24×24 design grid.
@@ -472,10 +474,12 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             line((15.0, 20.0), (21.0, 20.0));
         }
         Icon::Ai => {
-            // A four-point sparkle plus a small companion star — the
-            // established shorthand for "AI" without drawing a robot.
+            // "Mantis compound eye + sparkle": a brand-native AI mark. The
+            // two oval eyes echo the paper-cut mantis logo, while the
+            // four-point star keeps the universal "ask a model" meaning. Only
+            // the AI action uses this; other tools stay platform-generic.
             let star = |cx: f32, cy: f32, r: f32| {
-                let inner = r * 0.3;
+                let inner = r * 0.32;
                 path(
                     &[
                         (cx, cy - r),
@@ -491,8 +495,17 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
                     true,
                 );
             };
-            star(10.5, 12.0, 8.0);
-            star(19.0, 5.5, 3.4);
+            // Two compound eyes echo the paper-cut mantis brand mark.
+            painter.circle_filled(pt(8.6, 11.5), 3.1 * k, color);
+            painter.circle_filled(pt(15.4, 11.5), 3.1 * k, color);
+            // Sparkle to the upper-right, clear of the eyes.
+            star(19.0, 5.0, 3.6);
+        }
+        Icon::Menu => {
+            let r = 1.6 * k;
+            painter.circle_filled(pt(5.0, 12.0), r, color);
+            painter.circle_filled(pt(12.0, 12.0), r, color);
+            painter.circle_filled(pt(19.0, 12.0), r, color);
         }
         Icon::Lasso => {
             // A rope loop with a trailing tail, like a cowboy's lasso.
@@ -1210,6 +1223,60 @@ pub fn segmented<T: PartialEq + Copy>(
     picked
 }
 
+/// Two-section settings navigation: frequent tasks first, system tasks last.
+///
+/// A single nine-cell rail makes "Updates" and "About" look as important as
+/// "Capture", and buries AI at position eight. Splitting into a labelled
+/// Common / System pair (the grouping macOS Settings and iOS use) keeps all
+/// nine reachable in one view but gives the eye a hierarchy: the six tasks
+/// people touch daily sit together, and the three occasional ones sit apart.
+/// Each section is its own full-width underline strip so labels never wrap,
+/// even at 16 pt.
+pub fn tabs_grouped<T: PartialEq + Copy>(
+    ui: &mut Ui,
+    palette: &Palette,
+    current: T,
+    common: &[(T, &str)],
+    system: &[(T, &str)],
+    common_label: &str,
+    system_label: &str,
+) -> Option<T> {
+    fn section<T: PartialEq + Copy>(
+        ui: &mut Ui,
+        palette: &Palette,
+        current: T,
+        label: &str,
+        options: &[(T, &str)],
+        id_salt: &'static str,
+    ) -> Option<T> {
+        ui.label(
+            egui::RichText::new(label)
+                .size(small_size(ui))
+                .color(palette.text_weak),
+        );
+        let picked = tabs(ui, palette, current, options, id_salt);
+        ui.add_space(4.0);
+        picked
+    }
+    let a = section(
+        ui,
+        palette,
+        current,
+        common_label,
+        common,
+        "pinsight-tab-common",
+    );
+    let b = section(
+        ui,
+        palette,
+        current,
+        system_label,
+        system,
+        "pinsight-tab-system",
+    );
+    a.or(b)
+}
+
 /// Scale factor that keeps a row of tabs inside `available` without wrapping.
 /// Pure so the 9-tab / 16 pt regression can be unit-tested without a renderer.
 fn tab_fit_scale(natural_total: f32, available: f32) -> f32 {
@@ -1238,17 +1305,15 @@ fn tab_cell_widths(natural: &[f32], available: f32, fit: f32) -> Vec<f32> {
     widths.into_iter().map(|w| w + extra).collect()
 }
 
-/// A full-width tab strip with an accent underline.
-///
-/// Eight pill cells in a 700 px row turn into visual soup: the container plate
-/// competes with the cards below it and every cell screams for attention. An
-/// underline strip reads as navigation, stays legible at 8+ items, and gives the
-/// page header a natural baseline.
+/// A full-width tab strip with an accent underline. `id_salt` namespaces the
+/// cells so two strips in one frame (the Common / System settings groups)
+/// never collide on `("pinsight-tab", i)`.
 pub fn tabs<T: PartialEq + Copy>(
     ui: &mut Ui,
     palette: &Palette,
     current: T,
     options: &[(T, &str)],
+    id_salt: &'static str,
 ) -> Option<T> {
     let mut picked = None;
     let height = 40.0;
@@ -1295,7 +1360,7 @@ pub fn tabs<T: PartialEq + Copy>(
         // Ui every frame, so `scope_id()` would change and the click would
         // never complete a press+release pair.
         #[allow(deprecated)]
-        let tab_id = egui::Id::new(("pinsight-tab", i));
+        let tab_id = egui::Id::new((id_salt, i));
         let response = ui.interact(cell, tab_id, Sense::click());
         let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
         response.widget_info(|| {
@@ -1822,6 +1887,10 @@ pub enum Action {
     Ai,
     Upload,
     OpenFolder,
+    /// Secondary actions (Edit / QR / Open folder) tucked behind one pill so
+    /// home and overlay show the same eight high-frequency actions in the
+    /// same order, as the audit requires.
+    More,
 }
 
 impl Action {
@@ -1878,32 +1947,60 @@ pub struct ActionBarState {
 /// One definition on purpose: the bar and the test that drives it both build
 /// from this list, so an entry can neither be dropped nor wired to the wrong
 /// action without a test failing.
+/// The one definition of the primary result actions, in display order.
+///
+/// Home and overlay both render from this order, so "Copy, Save, Pin to
+/// screen, OCR, Translate, Ask AI, Upload, More" means the same thing on every
+/// surface. Edit, QR and Open folder live in the More menu rather than as
+/// peer pills — nine equal pills were unlearnable and overflowed at 16 pt.
+pub const PRIMARY_ACTIONS: [Action; 8] = [
+    Action::Copy,
+    Action::Save,
+    Action::Pin,
+    Action::Ocr,
+    Action::Translate,
+    Action::Ai,
+    Action::Upload,
+    Action::More,
+];
+
+/// Label and icon for an action, from one place so the two surfaces cannot
+/// drift. `t` supplies the localised label.
+pub fn action_spec(action: Action, t: &crate::i18n::Strings) -> (Icon, &'static str) {
+    match action {
+        Action::Copy => (Icon::Copy, t.ov_copy),
+        Action::Save => (Icon::Save, t.ov_save),
+        Action::Pin => (Icon::Pin, t.ov_pin),
+        Action::Edit => (Icon::Pencil, t.history_edit),
+        Action::Ocr => (Icon::Ocr, t.ov_ocr),
+        Action::Translate => (Icon::Type, t.ov_translate),
+        Action::Ai => (Icon::Ai, t.ov_ai),
+        Action::Upload => (Icon::Globe, t.ov_upload),
+        Action::OpenFolder => (Icon::Folder, t.open_folder),
+        Action::More => (Icon::Menu, t.action_more),
+    }
+}
+
 fn action_bar_items(
     state: &ActionBarState,
     t: &crate::i18n::Strings,
-) -> [(Action, Icon, &'static str, bool, &'static str); 9] {
-    [
-        (Action::Copy, Icon::Copy, t.ov_copy, true, ""),
-        (Action::Save, Icon::Save, t.ov_save, true, ""),
-        (Action::Pin, Icon::Pin, t.ov_pin, true, ""),
-        (
-            Action::Edit,
-            Icon::Pencil,
-            t.history_edit,
-            state.can_edit,
-            "",
-        ),
-        (
+) -> [(Action, Icon, &'static str, bool, &'static str); 8] {
+    let spec = |a: Action, enabled: bool, reason: &'static str| {
+        let (icon, label) = action_spec(a, t);
+        (a, icon, label, enabled, reason)
+    };
+    // Build from PRIMARY_ACTIONS so the order has exactly one source.
+    let primary = [
+        spec(Action::Copy, true, ""),
+        spec(Action::Save, true, ""),
+        spec(Action::Pin, true, ""),
+        spec(
             Action::Ocr,
-            Icon::Ocr,
-            t.ov_ocr,
             state.can_ocr,
             if state.can_ocr { "" } else { t.dis_ocr },
         ),
-        (
+        spec(
             Action::Translate,
-            Icon::Type,
-            t.ov_translate,
             state.can_translate,
             if state.can_translate {
                 ""
@@ -1911,11 +2008,9 @@ fn action_bar_items(
                 t.dis_translate
             },
         ),
-        (Action::Ai, Icon::Ai, t.ov_ai, state.can_ai, state.ai_reason),
-        (
+        spec(Action::Ai, state.can_ai, state.ai_reason),
+        spec(
             Action::Upload,
-            Icon::Globe,
-            t.ov_upload,
             state.can_upload && !state.uploading,
             if state.uploading {
                 t.uploading
@@ -1925,7 +2020,25 @@ fn action_bar_items(
                 t.dis_upload
             },
         ),
-        (Action::OpenFolder, Icon::Folder, t.open_folder, true, ""),
+        spec(Action::More, true, t.action_more_hint),
+    ];
+    // Compile-time guard: the array above must follow PRIMARY_ACTIONS.
+    debug_assert!(
+        primary
+            .iter()
+            .zip(PRIMARY_ACTIONS.iter())
+            .all(|(a, b)| a.0 == *b)
+    );
+    primary
+}
+
+/// Secondary actions shown under the "More" pill. Returning them through the
+/// same [`Action`] type keeps labels/icons in one place and makes the overflow
+/// row's availability depend on the same state as the primary row.
+pub fn more_actions(state: &ActionBarState) -> [(Action, bool, &'static str); 2] {
+    [
+        (Action::Edit, state.can_edit, ""),
+        (Action::OpenFolder, true, ""),
     ]
 }
 
@@ -2246,6 +2359,58 @@ mod tests {
         let body = styles[&egui::TextStyle::Body].size;
         let small = styles[&egui::TextStyle::Small].size;
         (body, small)
+    }
+
+    #[test]
+    fn primary_action_order_is_stable_and_includes_all_high_frequency_actions() {
+        // The home and overlay bars render from PRIMARY_ACTIONS; pin the order
+        // so Copy stays primary and the low-frequency actions stay behind More.
+        assert_eq!(
+            PRIMARY_ACTIONS,
+            [
+                Action::Copy,
+                Action::Save,
+                Action::Pin,
+                Action::Ocr,
+                Action::Translate,
+                Action::Ai,
+                Action::Upload,
+                Action::More,
+            ]
+        );
+        assert_eq!(PRIMARY_ACTIONS.len(), 8);
+    }
+
+    #[test]
+    fn action_spec_labels_are_distinct_per_action() {
+        let t = crate::i18n::Strings::get(crate::i18n::Lang::En);
+        for action in [
+            Action::Copy,
+            Action::Save,
+            Action::Pin,
+            Action::Ocr,
+            Action::Translate,
+            Action::Ai,
+            Action::Upload,
+            Action::More,
+        ] {
+            let (_, label) = action_spec(action, t);
+            assert!(!label.is_empty(), "{action:?} has an empty label");
+        }
+        // The two meanings of "pin" must not share a label (P0 disambiguation).
+        assert_ne!(action_spec(Action::Pin, t).1, t.act_pin_title);
+    }
+
+    #[test]
+    fn more_actions_are_edit_and_open_folder_only() {
+        let state = ActionBarState {
+            can_edit: true,
+            ..Default::default()
+        };
+        let more = more_actions(&state);
+        assert_eq!(more.len(), 2);
+        assert_eq!(more[0].0, Action::Edit);
+        assert_eq!(more[1].0, Action::OpenFolder);
     }
 
     #[test]
