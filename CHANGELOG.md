@@ -7,6 +7,16 @@ All notable changes to PinSight are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **Custom title bar.** The main window now draws a theme-matching title bar
+  (app mark, drag-to-move, double-click maximize, minimize/maximize/close,
+  resize grips) in place of the OS caption — the one piece that still looked
+  "from last century" next to the rest of the UI. On by default; toggle in
+  Settings → Appearance ("Custom title bar") to restore the native frame.
+- **Two P0 regressions locked down in CI.** The `&'static mut PinCtx` modal
+  re-entrancy guard test now runs on every platform instead of Windows-only;
+  a new MCP HTTP test asserts CORS preflight never emits `Access-Control-*`
+  headers (the bearer/Host guards were already in place from the earlier
+  security pass).
 - **Home is a workbench now.** A "Recent captures" strip shows up to three
   latest shots above the tool grid; clicking one opens the annotator. The
   first-run guide moved below the primary action so it never hides the hero.
@@ -23,6 +33,9 @@ All notable changes to PinSight are documented here. The format follows
   MCP pill is now a clickable shortcut too.
 
 ### Changed
+- **Quieter home top area.** The duplicated "MCP off" pill was removed from
+  every page header, and the home capability strip is now a single line
+  instead of a tall card, so the primary capture action stays above the fold.
 - **One Action Bar definition for home and overlay.** Labels, icons and order
   come from a single `ActionSpec` (Copy · Save · Pin to screen · OCR ·
   Translate · Ask AI · Upload · More); "Pin clipboard image" vs "Pin to
