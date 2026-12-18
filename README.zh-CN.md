@@ -563,7 +563,7 @@ JSON
 %APPDATA%\PinSight\config.json
 ```
 
-完整默认配置见 [`config.example.json`](config.example.json)——共 121 个字段，覆盖热键、截图、贴图、录屏、上传、自动化、翻译、外观与界面偏好；
+完整默认配置见 [`config.example.json`](config.example.json)——共 122 个字段，覆盖热键、截图、贴图、录屏、上传、自动化、翻译、外观与界面偏好；
 可以整份拷走当作起点再裁剪。摘录片段：
 
 ```json

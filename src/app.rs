@@ -5221,6 +5221,168 @@ impl PinSightApp {
 
     // ---- view -------------------------------------------------------------
 
+    /// Invisible resize grips along the window edges. A frameless window no
+    /// longer has the OS size borders, so we forward edge drags to winit's
+    /// native resize (which keeps platform behaviour for min/max and snapping).
+    fn window_resize_grips(&mut self, ui: &mut egui::Ui) {
+        use egui::viewport::ResizeDirection as RD;
+        let rect = ui.max_rect();
+        let band = 6.0;
+        let corner = 16.0;
+        let dirs: [(egui::Rect, RD); 8] = [
+            (
+                egui::Rect::from_min_max(rect.min, egui::pos2(rect.max.x, rect.min.y + band)),
+                RD::North,
+            ),
+            (
+                egui::Rect::from_min_max(egui::pos2(rect.min.x, rect.max.y - band), rect.max),
+                RD::South,
+            ),
+            (
+                egui::Rect::from_min_max(rect.min, egui::pos2(rect.min.x + band, rect.max.y)),
+                RD::West,
+            ),
+            (
+                egui::Rect::from_min_max(egui::pos2(rect.max.x - band, rect.min.y), rect.max),
+                RD::East,
+            ),
+            (
+                egui::Rect::from_min_max(
+                    rect.min,
+                    egui::pos2(rect.min.x + corner, rect.min.y + corner),
+                ),
+                RD::NorthWest,
+            ),
+            (
+                egui::Rect::from_min_max(
+                    egui::pos2(rect.max.x - corner, rect.min.y),
+                    egui::pos2(rect.max.x, rect.min.y + corner),
+                ),
+                RD::NorthEast,
+            ),
+            (
+                egui::Rect::from_min_max(
+                    egui::pos2(rect.min.x, rect.max.y - corner),
+                    egui::pos2(rect.min.x + corner, rect.max.y),
+                ),
+                RD::SouthWest,
+            ),
+            (
+                egui::Rect::from_min_max(
+                    egui::pos2(rect.max.x - corner, rect.max.y - corner),
+                    rect.max,
+                ),
+                RD::SouthEast,
+            ),
+        ];
+        for (grip, dir) in dirs {
+            let resp = ui.interact(
+                grip,
+                ui.scope_id().with(("pinsight-resize", dir as u8)),
+                egui::Sense::drag(),
+            );
+            if resp.drag_started() {
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::BeginResize(dir));
+            }
+        }
+    }
+
+    /// Theme-matching window bar drawn in place of the OS caption. The strip
+    /// (except the buttons) is a drag handle; double-click toggles maximize,
+    /// like a native title bar.
+    fn custom_title_bar(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        let t = self.tr.tr;
+        let height = ui::title_bar_height(ui);
+        let maximized = ui.input(|i| i.viewport().maximized).unwrap_or(false);
+        let rail_fill = p.rail_fill();
+
+        let (rect, response) = ui.allocate_exact_size(
+            egui::vec2(ui.available_width(), height),
+            egui::Sense::click_and_drag(),
+        );
+
+        // Drag the window by the bar: egui forwards this to winit as a native
+        // caption drag on Windows/macOS/X11.
+        if response.drag_started() {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+        }
+        if response.double_clicked() {
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+        }
+
+        if ui.is_rect_visible(rect) {
+            let painter = ui.painter();
+            painter.rect_filled(rect, 0.0, rail_fill);
+            // Hairline divider, same colour family as card strokes.
+            painter.line_segment(
+                [
+                    egui::pos2(rect.left(), rect.bottom() - 0.5),
+                    egui::pos2(rect.right(), rect.bottom() - 0.5),
+                ],
+                egui::Stroke::new(0.5, p.stroke),
+            );
+
+            // App mark + title, vertically centred. Leave room on the right
+            // for the three window controls.
+            let mark = egui::Rect::from_center_size(
+                egui::pos2(rect.left() + 16.0, rect.center().y),
+                egui::Vec2::splat((height - 12.0).min(20.0)),
+            );
+            painter.rect_filled(mark, mark.width() * 0.28, p.accent);
+            ui::paint_icon(
+                painter,
+                mark.shrink(mark.width() * 0.26),
+                Icon::Crop,
+                p.on_accent,
+                2.0,
+            );
+            painter.text(
+                egui::pos2(mark.right() + 10.0, rect.center().y),
+                egui::Align2::LEFT_CENTER,
+                "PinSight",
+                egui::FontId::proportional(ui::body_size(ui) * 1.05),
+                p.text,
+            );
+        }
+
+        // Window controls live inside the bar's right edge. Placing them with
+        // `allocate_ui_at_rect` keeps them on the same row as the drag region
+        // (a fresh layout would start a new row below the bar).
+        let btn = height;
+        let controls_w = btn * 3.0;
+        let controls_rect = egui::Rect::from_min_max(
+            egui::pos2(rect.right() - controls_w, rect.top()),
+            egui::pos2(rect.right(), rect.bottom()),
+        );
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(controls_rect)
+                .layout(egui::Layout::right_to_left(egui::Align::Center)),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                let ctx = ui.ctx().clone();
+                if ui::icon_button(ui, p, Icon::Close, false, t.win_close).clicked() {
+                    // Route through the normal close path so close-to-tray and
+                    // modal-dialog dismissal still apply.
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                let (icon, tip) = if maximized {
+                    (Icon::Restore, t.win_restore)
+                } else {
+                    (Icon::Maximize, t.win_maximize)
+                };
+                if ui::icon_button(ui, p, icon, false, tip).clicked() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+                }
+                if ui::icon_button(ui, p, Icon::Minimize, false, t.win_minimize).clicked() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                }
+            },
+        );
+    }
+
     fn nav_rail(&mut self, ui: &mut egui::Ui, p: &Palette) {
         let t = self.tr.tr;
         ui.vertical_centered(|ui| {
@@ -5332,23 +5494,15 @@ impl PinSightApp {
                         .color(p.text_weak),
                 );
             });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let (text, color) = if self.mcp_active() {
-                    (self.tr.tr.mcp_on, p.success)
-                } else {
-                    (self.tr.tr.mcp_off, p.text_weak)
-                };
-                // The pill is a status entry point, not a decoration: clicking
-                // it opens the AI tab where both MCP transports are configured.
-                let mcp = ui::button(ui, p, text).on_hover_text(self.tr.tr.mcp_status);
-                if mcp.clicked() {
-                    self.page = Page::Settings;
-                    self.settings_tab = SettingsTab::Ai;
-                    self.config.settings_tab = SettingsTab::Ai;
-                    let _ = self.config.save();
-                }
-                let _ = color;
-            });
+            // Show a positive MCP indicator only when it is actually on. An
+            // "MCP off" pill here used to duplicate the home capability strip
+            // (the exact redundancy the UI audit flagged); a green "MCP on"
+            // badge is rare, informative, and keeps the header useful.
+            if self.mcp_active() {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui::pill(ui, p, self.tr.tr.mcp_on, p.success);
+                });
+            }
         });
         ui.add_space(14.0);
     }
@@ -6619,33 +6773,32 @@ impl PinSightApp {
         if !ai_off && !upload_off && !mcp_off {
             return;
         }
-        ui::card(ui, p, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(
-                    egui::RichText::new(t.status_band_title)
-                        .strong()
-                        .color(p.text),
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui::link_button(ui, p, Icon::Settings, t.go_settings).clicked() {
-                        self.page = Page::Settings;
-                        self.settings_tab = SettingsTab::Ai;
-                        self.config.settings_tab = SettingsTab::Ai;
-                        let _ = self.config.save();
-                    }
-                });
-            });
-            ui.add_space(4.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-                if mcp_off {
-                    ui::pill(ui, p, t.mcp_off, p.text_weak);
-                }
-                if ai_off {
-                    ui::pill(ui, p, t.status_ai_off, p.text_weak);
-                }
-                if upload_off {
-                    ui::pill(ui, p, t.status_upload_off, p.text_weak);
+        // A quiet, single-line strip instead of a full card. Capabilities that
+        // are off are informational — they must not push the one primary
+        // action (the capture hero) below the fold. Everything that *is* a
+        // problem (hotkey conflicts) already gets its own loud card.
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+            ui.label(
+                egui::RichText::new(t.status_band_title)
+                    .size(ui::scaled(ui, 11.5))
+                    .color(p.text_weak),
+            );
+            if mcp_off {
+                ui::pill(ui, p, t.mcp_off, p.text_weak);
+            }
+            if ai_off {
+                ui::pill(ui, p, t.status_ai_off, p.text_weak);
+            }
+            if upload_off {
+                ui::pill(ui, p, t.status_upload_off, p.text_weak);
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui::link_button(ui, p, Icon::Settings, t.go_settings).clicked() {
+                    self.page = Page::Settings;
+                    self.settings_tab = SettingsTab::Ai;
+                    self.config.settings_tab = SettingsTab::Ai;
+                    let _ = self.config.save();
                 }
             });
         });
@@ -7295,6 +7448,22 @@ impl PinSightApp {
                     self.config.ui_prefs.liquid_glass = glass;
                     self.apply_theme(&ctx);
                 }
+            });
+            ui::field_row(ui, p, t.custom_titlebar, |ui| {
+                let mut bar = self.config.ui_prefs.custom_titlebar;
+                if ui::toggle(ui, p, &mut bar).changed() {
+                    self.config.ui_prefs.custom_titlebar = bar;
+                    let _ = self.config.save();
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(!bar));
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.add_space(ui::field_label_width(ui.available_width()) + 8.0);
+                ui.label(
+                    egui::RichText::new(t.custom_titlebar_hint)
+                        .size(ui::scaled(ui, 11.0))
+                        .color(p.text_weak),
+                );
             });
             // The hint is a full-width caption, not part of the control column:
             // at large font sizes it used to overlap the row label and toggle.
@@ -11552,6 +11721,18 @@ impl eframe::App for PinSightApp {
         }
         let rail_fill = p.rail_fill();
 
+        // Custom title bar: a theme-matching strip in place of the OS caption.
+        // It must be a top panel so it spans the full window width above the
+        // nav rail, exactly like macOS / Windows title bars.
+        let custom_bar = self.config.ui_prefs.custom_titlebar;
+        if custom_bar {
+            egui::Panel::top("pinsight-titlebar")
+                .exact_size(ui::title_bar_height(ui))
+                .show_separator_line(false)
+                .frame(egui::Frame::NONE.fill(rail_fill))
+                .show(ui, |ui| self.custom_title_bar(ui, &p));
+        }
+
         egui::Panel::left("pinsight-nav")
             .exact_size(92.0)
             .resizable(false)
@@ -11607,6 +11788,12 @@ impl eframe::App for PinSightApp {
         self.show_window_picker(&ctx, &p);
         self.show_qr_generator(&ctx, &p);
         self.show_trim_dialog(&ctx, &p);
+
+        // Frameless resize grips are interaction-only (no painting) and must
+        // be registered after the panels so they sit on top at the edges.
+        if custom_bar {
+            self.window_resize_grips(ui);
+        }
 
         if let Some(toast) = &self.toast {
             if toast.at.elapsed() > toast_lifetime(toast.error, toast.undo.is_some()) {

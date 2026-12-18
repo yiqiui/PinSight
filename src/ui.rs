@@ -65,6 +65,10 @@ pub enum Icon {
     Ai,
     /// Three dots — the overflow menu for secondary result actions.
     Menu,
+    /// Window controls for the custom title bar.
+    Minimize,
+    Maximize,
+    Restore,
 }
 
 /// Paint an icon inside `rect` (a square-ish box) using a 24×24 design grid.
@@ -194,6 +198,17 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
         Icon::Close => {
             line((6.5, 6.5), (17.5, 17.5));
             line((17.5, 6.5), (6.5, 17.5));
+        }
+        Icon::Minimize => {
+            line((5.0, 12.0), (19.0, 12.0));
+        }
+        Icon::Maximize => {
+            boxed(5.0, 5.0, 19.0, 19.0, 1.5);
+        }
+        Icon::Restore => {
+            // Two overlapping squares: the standard "restore down" glyph.
+            boxed(7.5, 4.5, 18.5, 15.5, 1.5);
+            path(&[(4.5, 8.5), (4.5, 19.5), (15.5, 19.5)], false);
         }
         Icon::Copy => {
             boxed(8.5, 3.0, 21.0, 15.5, 2.5);
@@ -2347,6 +2362,16 @@ pub fn paint_thumbnail(
     );
 }
 
+/// Height of the custom window title bar at the current font scale.
+pub fn title_bar_height(ui: &Ui) -> f32 {
+    title_bar_height_for(body_size(ui))
+}
+
+/// Pure form of [`title_bar_height`], assertable without a context.
+pub fn title_bar_height_for(body: f32) -> f32 {
+    (body * 2.4).clamp(34.0, 52.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2380,6 +2405,20 @@ mod tests {
             ]
         );
         assert_eq!(PRIMARY_ACTIONS.len(), 8);
+    }
+
+    #[test]
+    fn title_bar_height_stays_within_the_window_chrome_budget() {
+        // 8 pt (scale 0.89) through 16 pt (scale 1.78): the bar must stay
+        // comfortable (a real window button target) without eating the page.
+        let small = title_bar_height_for(sizes_at(8.0).0);
+        let large = title_bar_height_for(sizes_at(16.0).0);
+        assert!(small >= 34.0, "too small a drag/button target: {small}");
+        assert!(
+            large <= 52.0,
+            "title bar eats too much vertical space: {large}"
+        );
+        assert!(large > small, "the bar must grow with the font scale");
     }
 
     #[test]
