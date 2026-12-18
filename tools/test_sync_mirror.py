@@ -57,8 +57,11 @@ def run(direction: str, work: str, cnb: str, gh: str, *extra: str, token: str = 
     env["PINSIGHT_GITHUB_URL"] = gh
     if token:
         env["GITHUB_SYNC_TOKEN"] = token
+    # Git-half tests stay offline: skip the GitHub -> CNB Release mirror (which
+    # needs CNB_TOKEN / api.github.com). Release behaviour is checked by source
+    # inspection in test_release_one_way / test_github_api_auth.
     return subprocess.run(
-        [sys.executable, SCRIPT, "--direction", direction, *extra],
+        [sys.executable, SCRIPT, "--direction", direction, "--no-releases", *extra],
         cwd=work, capture_output=True, text=True, env=env,
     )
 
@@ -261,30 +264,60 @@ def test_token_required(root: str) -> None:
     check("ghp_" not in r.stdout + r.stderr, "prints no credential")
 
 
-def test_code_only(root: str) -> None:
-    """Only source and tags are mirrored - Releases and build artefacts are not.
+def test_release_one_way(root: str) -> None:
+    """Code both ways; Releases GitHub -> CNB only, never back from CNB.
 
-    Their absence is what the user asked for: the six platform packages are
-    built by GitHub's release.yml and stay there, and a sync run must never try
-    to touch them (no GitHub API call, no CNB release upload). Driving it with a
-    real github.com URL makes any such call visible: there is no token here, so
-    it would fail loudly instead of quietly doing remote work in a test.
+    The six platform packages are built by GitHub's release.yml. The mirror
+    copies their notes + assets into a CNB Release in the to-cnb half, but the
+    to-github half carries source and tags only - so there is no "which side
+    wins" question for Releases. The script must still contain the mirror code
+    and the --no-releases switch that lets the pull and Release stages be
+    separate.
     """
-    print("code only: no GitHub API, no release or asset mirroring")
-    cnb, gh, work = setup(root)
+    print("releases: mirrored GitHub -> CNB, never pushed back")
     code = open(SCRIPT).read()
-    for gone in ("mirror_releases", "upload_asset", "/-/releases", "api.github.com"):
-        check(gone not in code, f"sync_mirror.py does not mention {gone}")
-    check("--no-releases" not in code, "and has no release switch left")
+    for needed in ("mirror_releases", "upload_asset", "/-/releases", "api.github.com", "--no-releases"):
+        check(needed in code, f"sync_mirror.py still has {needed}")
+    # to-github must not call the Release mirror: it only pushes code + tags.
+    i = code.index("def sync_to_github")
+    j = code.index("def main", i)
+    check("mirror_releases" not in code[i:j], "to-github never mirrors Releases back")
 
-    # A run with the mirror pointed at the real host: only git is allowed to be
-    # contacted, and a stray API call would need a token we do not have.
-    env = {k: v for k, v in os.environ.items() if k not in ("GITHUB_SYNC_TOKEN", "GH_TOKEN")}
-    env.update(IDENTITY, PINSIGHT_CNB_URL=cnb, PINSIGHT_GITHUB_URL=gh)
-    r = subprocess.run([sys.executable, SCRIPT, "--direction", "to-cnb"],
-                       cwd=work, capture_output=True, text=True, env=env)
-    check(r.returncode == 0, f"to-cnb still syncs code (got {r.returncode})\n{r.stderr}")
-    check("release" not in (r.stdout + r.stderr).lower(), f"and never says 'release'\n{r.stdout}{r.stderr}")
+    cnb_yml = open(os.path.join(HERE, "..", ".cnb.yml")).read()
+    check("mirror GitHub Releases into CNB" in cnb_yml, "the pipeline has the one-way Release stage")
+    pull = cnb_yml.index("pull GitHub main and tags into CNB")
+    rel = cnb_yml.index("mirror GitHub Releases into CNB")
+    push = cnb_yml.index("push CNB main and tags to GitHub")
+    check(pull < rel < push, "stages run pull -> Releases -> push")
+
+
+def test_github_api_auth(root: str) -> None:
+    """The Release mirror must not go out anonymous once a token exists.
+
+    Anonymous api.github.com is 60 calls an hour per runner IP, shared by every
+    build on that host; that is how CNB's Releases silently drifted while the
+    mirror stage kept exiting 0.
+    """
+    print("github api: authenticated when a token is set, anonymous only without one")
+    snippet = (
+        "import importlib.util, sys;"
+        "s = importlib.util.spec_from_file_location('m', sys.argv[1]);"
+        "m = importlib.util.module_from_spec(s); s.loader.exec_module(m);"
+        "print(m.github_headers().get('Authorization', ''))"
+    )
+
+    def headers(token: str) -> str:
+        env = {k: v for k, v in os.environ.items() if k not in ("GITHUB_SYNC_TOKEN", "GH_TOKEN")}
+        env["PINSIGHT_GITHUB_URL"] = "https://github.com/yiqiui/PinSight.git"
+        if token:
+            env["GITHUB_SYNC_TOKEN"] = token
+        proc = subprocess.run([sys.executable, "-c", snippet, SCRIPT], capture_output=True, text=True, env=env)
+        if proc.returncode != 0:
+            raise AssertionError(proc.stderr)
+        return proc.stdout.strip()
+
+    check(headers("github_pat_test") == "Bearer github_pat_test", "sends the token as a bearer")
+    check(headers("") == "", "and sends no Authorization header without one")
 
 
 def test_no_timer(root: str) -> None:
@@ -328,17 +361,20 @@ def test_secret_file_format(root: str) -> None:
     check(all(k for k in keys), "every documented line is a `key: value` pair")
 
     cnb_yml = open(os.path.join(HERE, "..", ".cnb.yml")).read()
-    # Only one stage imports the secret, and it is the push stage: a broken
-    # secret file must not be able to take the pull half down with it.
-    check(cnb_yml.count("pinsight-secrets") == 1, "the secret is imported once in .cnb.yml")
-    check(cnb_yml.index("pinsight-secrets") > cnb_yml.index("pull GitHub main and tags into CNB"),
-          "and only by the stage that pushes to GitHub")
+    # Two stages import the secret: the Release mirror (GitHub API quota) and
+    # the push (write access). Neither is the pull: a broken secret file must
+    # not take the code pull down with it.
+    check(cnb_yml.count("pinsight-secrets") == 2, "the secret is imported by the Release and push stages")
+    pull = cnb_yml.index("pull GitHub main and tags into CNB")
+    first = cnb_yml.index("pinsight-secrets")
+    second = cnb_yml.index("pinsight-secrets", first + 1)
+    check(first > pull and second > pull, "and never by the pull stage")
 
 
 def main() -> int:
     for fn in (test_fast_forward, test_merge, test_conflict, test_tags, test_both,
-               test_pipeline_stages, test_token_required, test_code_only, test_no_timer,
-               test_secret_file_format):
+               test_pipeline_stages, test_token_required, test_release_one_way,
+               test_github_api_auth, test_no_timer, test_secret_file_format):
         with tempfile.TemporaryDirectory(prefix="pinsight-sync-") as root:
             fn(root)
     print("\nall sync tests passed")
