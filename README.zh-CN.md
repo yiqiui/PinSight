@@ -366,6 +366,7 @@ PINSIGHT_UPX_ONLY=1 python tools/_repackage_portable.py    # 只出 UPX 版
 
 - `pinsight --mcp --with-gui`——窗口 **和** stdio 服务在同一个进程里，需要窗口的工具（`capture_screenshot`、`pin_image`、`get_status` 等）才能通过 stdio 用。
 - **设置 → AI → 随界面启动 stdio 服务**（`mcp_enabled`）——不用传参数，AI 客户端正常启动 PinSight 就能拿到工具。
+  这个开关即时生效：关掉时界面右上的 MCP 状态会立刻变成「未启用」，无需重启。已经连着的 stdio 客户端会保留当前会话到它自己退出为止。
 
 走 stdio 时，需要窗口的工具得有 GUI：没有就立刻返回一句说明（不会干等到回复超时）。
 
@@ -382,7 +383,7 @@ PINSIGHT_UPX_ONLY=1 python tools/_repackage_portable.py    # 只出 UPX 版
 
 **HTTP 传输需要鉴权**：`pinsight mcp-http` 启动时会打印一枚 `Authorization: Bearer …` 令牌，
 每次 `POST /mcp` 都要在请求头里带上它（只接受回环 `Host`，不返回 CORS 头，浏览器跨源读不到）。
-设置 → AI 会显示令牌，并给出带好请求头、可直接粘贴的 `mcpServers` 配置（「复制客户端命令」）。
+设置 → AI 会显示令牌，并给出带好请求头、可直接粘贴的 `mcpServers` 配置（「复制配置」按钮）。
 `GET /health` 保持公开，供 Docker 健康检查使用。
 
 日志写 stderr，stdout 只输出 JSON-RPC，符合 MCP stdio 约定。

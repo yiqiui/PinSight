@@ -7,6 +7,19 @@ All notable changes to PinSight are documented here. The format follows
 ## [Unreleased]
 
 ### Fixed
+- **Settings tabs were crammed into the left half of the strip.** Nine labels
+  now share the full rail width evenly (instead of leaving a dead gap on the
+  right), while still shrinking to fit at 16 pt.
+- **"Copy client command" repeated its own row label and looked squeezed.** The
+  button now reads "Copy config" and a short caption explains what is copied
+  and where to paste it.
+- **The MCP switch could stay "on" after being turned off.** The header pill
+  and About status now follow the config toggle as the single source of truth;
+  disabling stdio signals the reader loop and drops the handle immediately, so
+  no restart is needed for the UI to show the correct state.
+- **stdio listener can now be stopped at runtime.** `McpHandle::stop()` flips a
+  flag checked between requests, so switching stdio off from Settings does not
+  leave a listener the UI claims is off.
 - **Liquid glass toggle was a no-op.** It only styled egui's stock widgets,
   while PinSight paints its own cards, tiles and nav rail. A pre-blended glass
   palette now tints every hand-painted surface (cooler translucent sheets,

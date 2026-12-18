@@ -436,9 +436,10 @@ pub struct PinSightApp {
     mcp_requests: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     /// Repaint hook handed to MCP transports started later from the settings.
     mcp_wake: mcp::Wake,
-    /// The stdio toggle was switched off while the server is still running: the
-    /// thread is blocked on stdin and only a restart actually stops it.
-    mcp_stdio_needs_restart: bool,
+    /// Set right after the user switches stdio off, to explain that already
+    /// connected clients keep their old session. Hidden in the default-off
+    /// state so the panel is not noisy on a fresh profile.
+    mcp_stdio_just_stopped: bool,
     /// In-flight "test connection" job for the AI tab, plus its settled result:
     /// `(ok, message)`. The flag is kept separately because a success is judged
     /// by more than the text, and the text is localised — comparing against an
@@ -771,7 +772,7 @@ impl PinSightApp {
             mcp_http_error,
             mcp_requests,
             mcp_wake,
-            mcp_stdio_needs_restart: false,
+            mcp_stdio_just_stopped: false,
             ai_test_rx: None,
             ai_test_result: None,
             ui_rx: Some(ui_rx),
@@ -9547,20 +9548,30 @@ impl PinSightApp {
         });
     }
 
-    /// Whether any MCP transport is serving right now.
+    /// Whether any MCP transport is enabled (and actually serving) right now.
+    ///
+    /// A stdio handle that has been switched off is dropped immediately; the
+    /// config flag is the single source of truth for what the UI claims. This
+    /// is what keeps the header pill from showing "MCP on" after the switch
+    /// was turned off.
     fn mcp_active(&self) -> bool {
-        self.mcp_handle.is_some() || self.mcp_http.is_some()
+        self.mcp_stdio_active() || self.mcp_http.is_some()
+    }
+
+    /// True only when the stdio listener is both enabled and running.
+    fn mcp_stdio_active(&self) -> bool {
+        self.config.mcp_enabled && self.mcp_handle.is_some()
     }
 
     /// One line describing the MCP transports, for the About tab.
     fn mcp_status_line(&self) -> String {
         let t = self.tr.tr;
         let mut parts: Vec<String> = Vec::new();
-        if self.mcp_handle.is_some() {
-            parts.push(t.mcp_desc_on.to_string());
+        if self.mcp_stdio_active() {
+            parts.push(t.mcp_status_stdio.to_string());
         }
         if let Some(http) = &self.mcp_http {
-            parts.push(http.url());
+            parts.push(format!("{} · {}", t.mcp_status_http, http.url()));
         }
         if parts.is_empty() {
             t.mcp_desc_off.to_string()
@@ -9783,32 +9794,38 @@ impl PinSightApp {
                 if ui::toggle(ui, p, &mut self.config.mcp_enabled).changed() {
                     let _ = self.config.save();
                     if self.config.mcp_enabled && self.mcp_handle.is_none() {
-                        // Starting now is nicer than "restart to apply", and the
-                        // stdio thread is independent of the UI loop.
+                        // Starting now is nicer than "restart to apply": the
+                        // stdio thread runs independently of the UI loop.
                         self.mcp_handle = Some(mcp::start(
                             self.ui_tx.clone(),
                             self.config.save_dir.clone(),
                             self.mcp_requests.clone(),
                             Some(self.mcp_wake.clone()),
                         ));
+                        self.mcp_stdio_just_stopped = false;
                     } else if !self.config.mcp_enabled {
-                        // The stdio thread is blocked reading stdin and cannot be
-                        // stopped without closing it (which would break the
-                        // client that launched us). Say so instead of leaving a
-                        // listener the switch claims is off.
-                        self.mcp_stdio_needs_restart = self.mcp_handle.is_some();
-                    } else {
-                        // Turned back on (or never started): the note no longer
-                        // applies.
-                        self.mcp_stdio_needs_restart = false;
+                        // Signal the reader loop to stop and drop the handle
+                        // now, so the header pill and every client config
+                        // immediately reflect "off" without a restart.
+                        if let Some(handle) = self.mcp_handle.take() {
+                            handle.stop();
+                            self.mcp_stdio_just_stopped = true;
+                        }
                     }
                 }
             });
-            if self.mcp_stdio_needs_restart && !self.config.mcp_enabled {
+            if !self.config.mcp_enabled && self.mcp_handle.is_some() {
+                // Defensive: the flag and handle must never disagree about
+                // what the pill claims. Clear a stale handle if one survived.
+                if let Some(handle) = self.mcp_handle.take() {
+                    handle.stop();
+                }
+            }
+            if self.mcp_stdio_just_stopped && !self.config.mcp_enabled {
                 ui.label(
-                    egui::RichText::new(t.mcp_stdio_restart)
+                    egui::RichText::new(t.mcp_stdio_off_notice)
                         .size(ui::scaled(ui, 11.0))
-                        .color(p.warn),
+                        .color(p.text_weak),
                 );
             }
 
@@ -9897,15 +9914,20 @@ impl PinSightApp {
                 );
             });
 
-            ui.add_space(8.0);
+            ui.add_space(10.0);
             ui::field_row(ui, p, t.mcp_copy_cmd, |ui| {
-                if ui::link_button(ui, p, Icon::Copy, t.mcp_copy_cmd).clicked() {
+                if ui::link_button(ui, p, Icon::Copy, t.mcp_copy_cmd_action).clicked() {
                     let cmd = self.mcp_client_command();
                     if crate::clipboard::copy_text(&cmd).is_ok() {
                         self.toast(self.tr.tr.copied, false);
                     }
                 }
             });
+            ui.label(
+                egui::RichText::new(t.mcp_copy_cmd_hint)
+                    .size(ui::scaled(ui, 11.0))
+                    .color(p.text_weak),
+            );
 
             ui.add_space(8.0);
             ui.label(
@@ -9925,28 +9947,29 @@ impl PinSightApp {
     /// A ready-to-paste `mcpServers` entry for the endpoint that is actually
     /// running (HTTP when the toggle is on, stdio otherwise).
     fn mcp_client_command(&self) -> String {
-        if let Some(http) = &self.mcp_http {
-            serde_json::json!({
-                "mcpServers": {
-                    "pinsight": {
-                        "type": "http",
-                        "url": http.url(),
-                        "headers": {"Authorization": http.auth_header()}
+        if self.config.mcp_http_enabled {
+            if let Some(http) = &self.mcp_http {
+                return serde_json::json!({
+                    "mcpServers": {
+                        "pinsight": {
+                            "type": "http",
+                            "url": http.url(),
+                            "headers": {"Authorization": http.auth_header()}
+                        }
                     }
-                }
-            })
-            .to_string()
-        } else {
-            let exe = std::env::current_exe()
-                .map(|p| p.display().to_string())
-                .unwrap_or_else(|_| "pinsight".to_string());
-            serde_json::json!({
-                "mcpServers": {
-                    "pinsight": {"command": exe, "args": ["--mcp"]}
-                }
-            })
-            .to_string()
+                })
+                .to_string();
+            }
         }
+        let exe = std::env::current_exe()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|_| "pinsight".to_string());
+        serde_json::json!({
+            "mcpServers": {
+                "pinsight": {"command": exe, "args": ["--mcp"]}
+            }
+        })
+        .to_string()
     }
 
     fn start_mcp_http(&mut self) {
