@@ -177,6 +177,7 @@ fn main() -> eframe::Result {
         config::restored_window_size(config.ui_prefs.window_size).unwrap_or([900.0, 660.0]);
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("PinSight")
+        .with_fullscreen(config.ui_prefs.start_fullscreen)
         .with_inner_size(initial_size)
         .with_min_inner_size(config::WINDOW_MIN)
         .with_app_id("pinsight")
