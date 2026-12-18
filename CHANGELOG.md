@@ -23,6 +23,9 @@ All notable changes to PinSight are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- **Idle memory optimisations.** Embedded UI font faces are now memory-mapped instead of copied into the process heap, and Windows trims the working set a second time shortly after startup (then every 45 s) so lazily faulted-in GPU-driver pages are returned. Both READMEs now state what the ~140 MB idle RSS actually is (mostly shared GL-driver/font pages, not private memory), and the Chinese comparison's "feature completeness" is rated ★★★★★ to match the shipped feature table.
+
 ### Added
 - **Custom title bar.** The main window now draws a calm, theme-matching title
   bar (flat app mark, drag-to-move, double-click fullscreen, minimize/fullscreen/
