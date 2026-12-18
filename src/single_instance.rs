@@ -264,7 +264,11 @@ fn acquire_lock_file() -> Option<Guard> {
             .open(&path)
         {
             Ok(mut file) => {
-                let _ = file.write_all(std::process::id().to_string().as_bytes());
+                // Include a boot-relative start token so a recycled PID
+                // cannot be mistaken for the original owner. On Linux the
+                // field is the process start time (stable, per-process).
+                let token = process_start_token();
+                let _ = file.write_all(format!("{} {}\n", std::process::id(), token).as_bytes());
                 return Some(Guard {
                     _file: Some(file),
                     _path: path,
@@ -277,8 +281,10 @@ fn acquire_lock_file() -> Option<Guard> {
                 if let Ok(mut file) = std::fs::File::open(&path) {
                     let _ = file.read_to_string(&mut text);
                 }
-                let pid: u32 = text.trim().parse().unwrap_or(0);
-                let alive = pid != 0 && pid_alive(pid);
+                let mut fields = text.split_whitespace();
+                let pid: u32 = fields.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+                let stored_token = fields.next().unwrap_or("").to_string();
+                let alive = pid != 0 && pid_alive(pid) && same_process(pid, &stored_token);
                 if !alive {
                     let _ = std::fs::remove_file(&path);
                     if attempt == 0 {
@@ -299,6 +305,49 @@ fn acquire_lock_file() -> Option<Guard> {
         }
     }
     None
+}
+
+#[cfg(not(windows))]
+fn process_start_token() -> String {
+    // Linux: field 22 of /proc/PID/stat is the start time in clock ticks.
+    // macOS has no equivalent without extra syscalls; an empty token there
+    // simply disables the extra check.
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(stat) = std::fs::read_to_string(format!("/proc/{}/stat", std::process::id())) {
+            // The comm field may contain spaces/parens, so use the last ')'.
+            if let Some(end) = stat.rfind(')') {
+                let fields: Vec<&str> = stat[end + 1..].split_whitespace().collect();
+                // After ')' the first field is state (index 0), starttime is 19.
+                if let Some(t) = fields.get(19) {
+                    return (*t).to_string();
+                }
+            }
+        }
+    }
+    String::new()
+}
+
+#[cfg(not(windows))]
+fn same_process(pid: u32, stored: &str) -> bool {
+    if stored.is_empty() {
+        return true;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+            if let Some(end) = stat.rfind(')') {
+                let fields: Vec<&str> = stat[end + 1..].split_whitespace().collect();
+                return fields.get(19).map(|t| *t == stored).unwrap_or(false);
+            }
+        }
+        false
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = pid;
+        true
+    }
 }
 
 #[cfg(not(windows))]
@@ -360,7 +409,12 @@ impl Drop for Guard {
             return;
         }
         if let Ok(text) = std::fs::read_to_string(&self._path) {
-            if text.trim() == std::process::id().to_string() {
+            if text
+                .split_whitespace()
+                .next()
+                .and_then(|s| s.parse::<u32>().ok())
+                == Some(std::process::id())
+            {
                 let _ = std::fs::remove_file(&self._path);
             }
         }

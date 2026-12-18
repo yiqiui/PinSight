@@ -141,6 +141,10 @@ struct Server {
     headless: bool,
     /// Repaint hook for the GUI process; `None` when headless.
     wake: Option<Wake>,
+    /// Bounds simultaneous HTTP connections so a hostile local process cannot
+    /// exhaust the UI's channels with thousands of half-open requests.
+    /// Number of in-flight HTTP connections (simple atomic cap).
+    active: Arc<AtomicUsize>,
 }
 
 impl Server {
@@ -305,6 +309,7 @@ pub fn start(
         requests,
         headless: false,
         wake,
+        active: Arc::new(AtomicUsize::new(0)),
     };
     let handle = std::thread::Builder::new()
         .name("pinsight-mcp".into())
@@ -330,6 +335,7 @@ pub fn serve_stdio_headless(save_dir: PathBuf, requests: Arc<AtomicUsize>) {
         requests,
         headless: true,
         wake: None,
+        active: Arc::new(AtomicUsize::new(0)),
     };
     serve_stdio(server);
 }
@@ -483,6 +489,8 @@ fn write_message(stdout: &mut std::io::Stdout, value: &Value) {
 /// toggle needs: no restart required.
 pub struct McpHttp {
     pub port: u16,
+    /// Bearer token every request must carry (generated per server instance).
+    pub token: String,
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -491,6 +499,11 @@ impl McpHttp {
     /// The URL a client should POST to.
     pub fn url(&self) -> String {
         format!("http://127.0.0.1:{}/mcp", self.port)
+    }
+
+    /// `Authorization` header value a client must send with every request.
+    pub fn auth_header(&self) -> String {
+        format!("Bearer {}", self.token)
     }
 
     /// Stop accepting connections. The listener polls its stop flag, so this
@@ -523,11 +536,22 @@ const MAX_HTTP_BODY: usize = 32 * 1024 * 1024;
 /// growing the buffer without bound.
 const MAX_HTTP_HEAD: usize = 8 * 1024;
 
+/// How many HTTP connections may be served at once. A local attacker can open
+/// thousands of sockets; without a cap each would own a thread plus a clone of
+/// the UI channel and could starve the process.
+const MAX_HTTP_CONNECTIONS: usize = 8;
+const HTTP_CONCURRENCY_DENIED: &str = r#"{"error":"too many concurrent connections"}"#;
+
 /// Serve the same MCP tools over HTTP on the **loopback** interface, so a client
-/// that cannot spawn a stdio child process (or a browser-based tool) can still
-/// call them. Bound to 127.0.0.1 only — nothing is exposed to the network — and
-/// deliberately tiny: one request per connection, no keep-alive, no TLS, no auth
-/// (loopback is the trust boundary).
+/// that cannot spawn a stdio child process can still call them. Bound to
+/// 127.0.0.1 only and deliberately tiny: one request per connection, no
+/// keep-alive, no TLS.
+///
+/// Loopback is *not* a trust boundary: any local process, and a web page via
+/// DNS rebinding, can reach this port. Every request must therefore carry
+/// `Authorization: Bearer <token>` and a `Host` of `127.0.0.1:<port>` or
+/// `localhost:<port>`. CORS is intentionally absent — browsers cannot read a
+/// response from a cross-origin POST without it.
 pub fn start_http(
     ui_tx: Sender<UiCommand>,
     save_dir: PathBuf,
@@ -536,6 +560,7 @@ pub fn start_http(
     headless: bool,
     wake: Option<Wake>,
 ) -> std::io::Result<McpHttp> {
+    let token = crate::security::random_token()?;
     let listener = std::net::TcpListener::bind(("127.0.0.1", port))?;
     let bound = listener.local_addr().map(|a| a.port()).unwrap_or(port);
     // Non-blocking accept with a short sleep instead of a second "wake up" TCP
@@ -547,23 +572,30 @@ pub fn start_http(
         requests: requests.clone(),
         headless,
         wake,
+        active: Arc::new(AtomicUsize::new(0)),
     };
     let stop = Arc::new(AtomicBool::new(false));
     let stop_flag = stop.clone();
+    let token = Arc::new(token);
+    let token_thread = token.clone();
     let thread = std::thread::Builder::new()
         .name("pinsight-mcp-http".into())
         .spawn(move || {
-            tracing::info!(port = bound, "MCP HTTP endpoint listening on 127.0.0.1");
+            tracing::info!(
+                port = bound,
+                "MCP HTTP endpoint listening on 127.0.0.1 (bearer auth required)"
+            );
             while !stop_flag.load(Ordering::Relaxed) {
                 match listener.accept() {
                     Ok((stream, _)) => {
                         // A blocking client must not stall the next one.
                         let _ = stream.set_nonblocking(false);
                         let server = server.clone();
+                        let token = token_thread.clone();
                         let _ = std::thread::Builder::new()
                             .name("pinsight-mcp-conn".into())
                             .spawn(move || {
-                                if let Err(err) = serve_http_conn(stream, &server) {
+                                if let Err(err) = serve_http_conn(stream, &server, &token, bound) {
                                     tracing::debug!(%err, "MCP HTTP connection ended");
                                 }
                             });
@@ -581,14 +613,41 @@ pub fn start_http(
         })?;
     Ok(McpHttp {
         port: bound,
+        token: (*token).clone(),
         stop,
         thread: Some(thread),
     })
 }
 
 /// Read one HTTP request off `stream`, dispatch it, write the response.
-fn serve_http_conn(mut stream: std::net::TcpStream, server: &Server) -> std::io::Result<()> {
+fn serve_http_conn(
+    mut stream: std::net::TcpStream,
+    server: &Server,
+    token: &str,
+    bound_port: u16,
+) -> std::io::Result<()> {
     use std::io::Read as _;
+    // Take a permit before doing any work. Releasing happens on drop via the
+    // guard's `Drop`, including early returns and errors.
+    // Bounded concurrency: a hostile local process must not be able to open
+    // thousands of sockets and hold thousands of threads/channels.
+    let prev = server.active.fetch_add(1, Ordering::AcqRel);
+    if prev >= MAX_HTTP_CONNECTIONS {
+        server.active.fetch_sub(1, Ordering::AcqRel);
+        return respond(
+            &mut stream,
+            429,
+            "Too Many Requests",
+            HTTP_CONCURRENCY_DENIED,
+        );
+    }
+    struct ActiveGuard(Arc<AtomicUsize>);
+    impl Drop for ActiveGuard {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+    let _active = ActiveGuard(server.active.clone());
 
     stream.set_read_timeout(Some(Duration::from_secs(30)))?;
     stream.set_write_timeout(Some(Duration::from_secs(30)))?;
@@ -631,12 +690,42 @@ fn serve_http_conn(mut stream: std::net::TcpStream, server: &Server) -> std::io:
     let path = parts.next().unwrap_or("/");
 
     let mut content_length = 0usize;
+    let mut host = "";
+    let mut authorization = "";
     for line in lines {
         if let Some((name, value)) = line.split_once(':') {
+            let value = value.trim();
             if name.trim().eq_ignore_ascii_case("content-length") {
-                content_length = value.trim().parse().unwrap_or(0);
+                content_length = value.parse().unwrap_or(0);
+            } else if name.trim().eq_ignore_ascii_case("host") {
+                host = value;
+            } else if name.trim().eq_ignore_ascii_case("authorization") {
+                authorization = value;
             }
         }
+    }
+    // Host check defeats DNS rebinding: a browser can point a hostname at
+    // 127.0.0.1 but cannot spoof the Host header it sends when doing so.
+    let host_ok = {
+        let expected = format!("127.0.0.1:{bound_port}");
+        let localhost = format!("localhost:{bound_port}");
+        host.eq_ignore_ascii_case(&expected)
+            || host.eq_ignore_ascii_case(&localhost)
+            || host.eq_ignore_ascii_case("127.0.0.1")
+            || host.eq_ignore_ascii_case("localhost")
+    };
+    if !host_ok {
+        return respond(
+            &mut stream,
+            403,
+            "Forbidden",
+            r#"{"error":"host not allowed"}"#,
+        );
+    }
+    // OPTIONS is answered without a token: no CORS headers are emitted, so a
+    // browser cannot read the response or use it for a credentialed request.
+    if method == "OPTIONS" {
+        return respond(&mut stream, 204, "No Content", "");
     }
     if content_length > MAX_HTTP_BODY {
         return respond(
@@ -648,10 +737,6 @@ fn serve_http_conn(mut stream: std::net::TcpStream, server: &Server) -> std::io:
     }
 
     // ---- route -------------------------------------------------------------
-    // CORS preflight: a browser-based client sends OPTIONS before the POST.
-    if method == "OPTIONS" {
-        return respond(&mut stream, 204, "No Content", "");
-    }
     let route = path.split('?').next().unwrap_or("/");
     if method == "GET" && (route == "/health" || route == "/") {
         let body = json!({
@@ -670,6 +755,17 @@ fn serve_http_conn(mut stream: std::net::TcpStream, server: &Server) -> std::io:
             404,
             "Not Found",
             r#"{"error":"POST JSON-RPC to /mcp"}"#,
+        );
+    }
+    // Health is intentionally unauthenticated (Docker HEALTHCHECK, local
+    // monitors). JSON-RPC is not: require the bearer token generated at start.
+    let expected_auth = format!("Bearer {token}");
+    if !crate::security::secrets_equal(authorization, &expected_auth) {
+        return respond(
+            &mut stream,
+            401,
+            "Unauthorized",
+            r#"{"error":"send Authorization: Bearer <token>"}"#,
         );
     }
 
@@ -722,9 +818,7 @@ fn respond(
          Content-Type: application/json\r\n\
          Content-Length: {}\r\n\
          Connection: close\r\n\
-         Access-Control-Allow-Origin: *\r\n\
-         Access-Control-Allow-Headers: Content-Type\r\n\
-         Access-Control-Allow-Methods: POST, GET, OPTIONS\r\n\
+         Cache-Control: no-store\r\n\
          \r\n",
         body.len()
     );
@@ -1237,6 +1331,8 @@ mod tests {
     use base64::Engine as _;
     use serde_json::{Value, json};
     use std::io::Cursor;
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicUsize;
 
     fn next<R: std::io::BufRead>(r: &mut R, cap: usize) -> LineOutcome {
         read_line_bounded(r, cap).unwrap()
@@ -1311,6 +1407,7 @@ mod tests {
             requests: super::new_counter(),
             headless: false,
             wake: None,
+            active: Arc::new(AtomicUsize::new(0)),
         };
         (server, rx)
     }
@@ -1445,14 +1542,14 @@ mod tests {
     /// Written on a raw TcpStream so the test checks the actual wire framing
     /// (status line, headers, Content-Length) rather than the server's own
     /// helpers.
-    fn http_post(port: u16, path: &str, body: &str) -> (String, String) {
+    fn http_post(port: u16, token: &str, path: &str, body: &str) -> (String, String) {
         use std::io::{Read as _, Write as _};
         let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
         stream
             .set_read_timeout(Some(std::time::Duration::from_secs(10)))
             .unwrap();
         let req = format!(
-            "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+            "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
             body.len(),
             body
         );
@@ -1505,6 +1602,7 @@ mod tests {
         // POST /mcp runs a real JSON-RPC round trip.
         let (status, body) = http_post(
             port,
+            &handle.token,
             "/mcp",
             &json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}).to_string(),
         );
@@ -1515,6 +1613,7 @@ mod tests {
         // A batch is answered message by message.
         let (_, body) = http_post(
             port,
+            &handle.token,
             "/mcp",
             &json!([
                 {"jsonrpc": "2.0", "id": 2, "method": "ping"},
@@ -1530,6 +1629,7 @@ mod tests {
         // A notification is accepted with no body.
         let (status, body) = http_post(
             port,
+            &handle.token,
             "/mcp",
             &json!({"jsonrpc": "2.0", "method": "notifications/initialized"}).to_string(),
         );
@@ -1537,7 +1637,7 @@ mod tests {
         assert!(body.is_empty(), "{body}");
 
         // Garbage in -> 400 with a JSON-RPC parse error, not a panic.
-        let (status, body) = http_post(port, "/mcp", "{not json");
+        let (status, body) = http_post(port, &handle.token, "/mcp", "{not json");
         assert!(status.contains("400"), "{status}");
         assert!(body.contains("-32700"), "{body}");
 
@@ -1573,7 +1673,8 @@ mod tests {
             .set_read_timeout(Some(std::time::Duration::from_secs(10)))
             .unwrap();
         let head = format!(
-            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\n\r\n",
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {}\r\nContent-Length: {}\r\n\r\n",
+            handle.token,
             body.len()
         );
         stream.write_all(head.as_bytes()).unwrap();
@@ -1610,7 +1711,10 @@ mod tests {
         stream
             .set_read_timeout(Some(std::time::Duration::from_secs(10)))
             .unwrap();
-        let head = "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 200\r\n\r\n";
+        let head = format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {}\r\nContent-Length: 200\r\n\r\n",
+            handle.token
+        );
         stream.write_all(head.as_bytes()).unwrap();
         stream.write_all(b"0123456789").unwrap();
         stream.flush().unwrap();
@@ -1620,6 +1724,67 @@ mod tests {
         let mut raw = String::new();
         let _ = stream.read_to_string(&mut raw);
         assert!(raw.contains("400"), "{raw}");
+        handle.stop();
+    }
+
+    #[test]
+    fn http_endpoint_requires_bearer_token() {
+        use std::io::{Read as _, Write as _};
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let handle = super::start_http(
+            tx,
+            std::env::temp_dir(),
+            0,
+            super::new_counter(),
+            false,
+            None,
+        )
+        .unwrap();
+        let body = json!({"jsonrpc":"2.0","id":1,"method":"ping"}).to_string();
+        // No Authorization header -> 401, even with a valid Host.
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", handle.port)).unwrap();
+        let req = format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Length: {}\r\n\r\n{}",
+            handle.port,
+            body.len(),
+            body
+        );
+        stream.write_all(req.as_bytes()).unwrap();
+        let mut raw = String::new();
+        stream.read_to_string(&mut raw).unwrap();
+        assert!(raw.contains("401"), "{raw}");
+        assert!(
+            !raw.contains("Access-Control-Allow-Origin"),
+            "CORS must be off: {raw}"
+        );
+        // Wrong token -> 401.
+        let (status, _) = http_post(handle.port, "wrong-token", "/mcp", &body);
+        assert!(status.contains("401"), "{status}");
+        // Correct token -> 200.
+        let (status, _) = http_post(handle.port, &handle.token, "/mcp", &body);
+        assert!(status.contains("200"), "{status}");
+        handle.stop();
+    }
+
+    #[test]
+    fn http_endpoint_rejects_a_foreign_host() {
+        use std::io::{Read as _, Write as _};
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let handle = super::start_http(
+            tx,
+            std::env::temp_dir(),
+            0,
+            super::new_counter(),
+            false,
+            None,
+        )
+        .unwrap();
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", handle.port)).unwrap();
+        let req = "GET /health HTTP/1.1\r\nHost: evil.example\r\n\r\n";
+        stream.write_all(req.as_bytes()).unwrap();
+        let mut raw = String::new();
+        stream.read_to_string(&mut raw).unwrap();
+        assert!(raw.contains("403"), "{raw}");
         handle.stop();
     }
 
@@ -1678,6 +1843,7 @@ mod tests {
             requests: super::new_counter(),
             headless: true,
             wake: None,
+            active: Arc::new(AtomicUsize::new(0)),
         };
         let started = std::time::Instant::now();
         let reply = server
@@ -1767,6 +1933,7 @@ mod tests {
             requests: super::new_counter(),
             headless: true,
             wake: None,
+            active: Arc::new(AtomicUsize::new(0)),
         };
         let started = std::time::Instant::now();
         let reply = server

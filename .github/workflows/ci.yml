@@ -35,6 +35,11 @@ jobs:
       - name: Test
         run: cargo test --all-targets
 
+      - name: Audit dependencies (informational)
+        run: |
+          cargo install cargo-audit --locked --version 0.21.2
+          cargo audit || echo "cargo audit reported advisories (see above)"
+        continue-on-error: true
       - name: Build release
         run: cargo build --release
 

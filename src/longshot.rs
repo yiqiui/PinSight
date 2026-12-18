@@ -13,13 +13,6 @@ use image::RgbaImage;
 
 use crate::annotate::ImgRect;
 
-/// Set by the low-level hooks when the user asks to stop (Esc, or a left/right
-/// mouse click). A watcher thread bridges it onto the active job's `stop` flag.
-/// Kept as a plain flag (never a pointer to the job's flag) so the hook never
-/// touches job memory.
-#[cfg(windows)]
-static STOP_HIT: AtomicBool = AtomicBool::new(false);
-
 /// Watch for stop requests while a long screenshot runs — Esc **or a left/right
 /// mouse click** — so the user can end it at any time regardless of which window
 /// has focus. Low-level hooks (`WH_KEYBOARD_LL` / `WH_MOUSE_LL`) are the only
@@ -42,7 +35,7 @@ fn spawn_esc_watcher(stop: Arc<AtomicBool>, done: Arc<AtomicBool>) {
                 let kb = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
                 let msg = wparam.0 as u32;
                 if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) && kb.vkCode == VK_ESCAPE.0 as u32 {
-                    STOP_HIT.store(true, Ordering::Relaxed);
+                    crate::hook_stop::signal();
                 }
             }
             CallNextHookEx(None, code, wparam, lparam)
@@ -57,7 +50,7 @@ fn spawn_esc_watcher(stop: Arc<AtomicBool>, done: Arc<AtomicBool>) {
                     // A left/right click ends the capture (phone-long-screenshot
                     // style: tap to finish). The wheel is untouched, so the user
                     // can still scroll in manual mode.
-                    STOP_HIT.store(true, Ordering::Relaxed);
+                    crate::hook_stop::signal();
                 }
             }
             CallNextHookEx(None, code, wparam, lparam)
@@ -67,6 +60,7 @@ fn spawn_esc_watcher(stop: Arc<AtomicBool>, done: Arc<AtomicBool>) {
     std::thread::Builder::new()
         .name("pinsight-longshot-esc".into())
         .spawn(move || {
+            crate::hook_stop::bind(stop.clone());
             unsafe {
                 let key: HHOOK =
                     SetWindowsHookExW(WH_KEYBOARD_LL, Some(key_hook), None, 0).unwrap_or_default();
@@ -82,9 +76,8 @@ fn spawn_esc_watcher(stop: Arc<AtomicBool>, done: Arc<AtomicBool>) {
                 // fire; the sleep bounds how quickly we notice `done`.
                 loop {
                     while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {}
-                    if STOP_HIT.swap(false, Ordering::Relaxed) {
+                    if stop.load(Ordering::Relaxed) {
                         tracing::debug!("stop requested (Esc / mouse) — stopping long screenshot");
-                        stop.store(true, Ordering::Relaxed);
                         break;
                     }
                     if done.load(Ordering::Relaxed) {
@@ -246,8 +239,6 @@ pub fn start(monitor_id: u32, region: ImgRect, options: LongShotOptions) -> Long
         ));
     // Esc-to-stop works while the target window has focus; reset the latch so a
     // stale press from a previous capture cannot end this one.
-    #[cfg(windows)]
-    STOP_HIT.store(false, Ordering::Relaxed);
     #[cfg(windows)]
     spawn_esc_watcher(stop.clone(), done.clone());
     let fail_tx = tx.clone();
