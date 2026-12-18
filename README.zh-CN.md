@@ -37,14 +37,20 @@ Native Rust screenshot · annotation · pin · long-capture · recording tool wi
 <br />
 
 <div align="center">
-  <img src="docs/images/demo.gif" width="640" alt="PinSight 演示：截图、标注、贴图、长截图、取色" />
+  <img src="docs/images/main.png" width="760" alt="PinSight 截图工作台" />
+  <img src="docs/images/settings.png" width="760" alt="PinSight 设置界面" />
 </div>
+
+<details>
+<summary>简短演示（GIF）</summary>
 
 <br />
 
 <div align="center">
-  <img src="docs/images/main.png" width="720" alt="PinSight 主界面" />
+  <img src="docs/images/demo.gif" width="640" alt="PinSight 演示" />
 </div>
+
+</details>
 
 > **状态：v0.1.4 / 可用。** 截图、标注（形状 / 文字 / 序号 / 撤销重做 / 马赛克 / 高亮 / 测量标尺 / 自由套索）、控件级智能截图、贴图、
 > 长截图（纵向 + 横向）、GIF/MP4 录屏、离线 OCR、GIF 编辑（裁剪片段 / 裁切画面 / 加文字 / 转 MP4）、图片上传、
@@ -67,7 +73,7 @@ PinSight 想做的是一个**可读、可改、可自动化**的开源实现：
 - **为长期使用而设计**：主题、强调色、字号、界面语言、字体都可切换，控件与图标全部矢量手绘，不随缩放失真。
 - **对 AI 友好**：内置 MCP stdio 服务，Claude Desktop、Cursor、Continue 等客户端可以直接调用截图、贴图、长截图、录屏能力。
 - **工程透明**：模块边界、线程模型、坐标空间和失败模式都写在 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
-- **Logo**：剪纸风格的**螳螂**置于**虚线取景框**中——四角取景括号与复眼目光，深绿纸片贴在米白底板上（螳螂的目光就是 PinSight 里的「视 / sight」）。AI 动作图标沿用同一对复眼并加四角星，与品牌同源。托盘小尺寸用实心剪影变体保证清晰；整套图标由 [`scripts/make_pinsight_icon.py`](scripts/make_pinsight_icon.py) 导出 PNG/ICO 三件套。
+- **Logo**：简洁有力的**取景框**——四个圆角截图括号环抱一枚镜头圆环，是「截图」最直观的符号。暖陶土色配米白底，扁平几何风格，小到 16px 托盘依然清晰。应用、托盘、任务栏使用同一图形语言，整套图标由 [`scripts/make_pinsight_icon.py`](scripts/make_pinsight_icon.py) 程序化生成 PNG/ICO 三件套。
 
 PinSight 仍在快速迭代：滚动长截图的边界情况（固定页眉、粘性元素、动画）与 Snipaste
 可能仍有差距，macOS / Linux 上的贴图后端也仍在打磨中。核心能力（截图、标注、
@@ -660,7 +666,7 @@ PinSight/
 │       ├── ci.yml                # Windows fmt / clippy / test / build
 │       └── release.yml           # 推送 main：Windows/macOS/Linux（x64 + ARM64），版本驱动的发布
 ├── assets/
-│   ├── icon.png                  # 应用图标（多尺寸矢量导出）
+│   ├── icon.png                  # 应用图标（取景框 + 镜头，Claude 暖色风格）
 │   ├── icon.ico                  # Windows 图标
 │   └── tray.ico                  # 托盘图标（多分辨率）
 ├── docs/
