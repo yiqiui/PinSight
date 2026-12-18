@@ -941,6 +941,13 @@ strings! {
     ov_width { en: "Stroke width", zh: "线宽", tw: "線寬", ja: "線の太さ", ko: "선 두께", fr: "Épaisseur du trait", de: "Strichstärke" }
     // ---- image adjustments (editor "Adjustments" panel) ------------------
     f_adjust { en: "Adjustments", zh: "图像调整", tw: "圖像調整", ja: "調整", ko: "조정", fr: "Ajustements", de: "Anpassungen" }
+    layers_title { en: "Layers", zh: "标注图层", tw: "標註圖層", ja: "レイヤー", ko: "레이어", fr: "Calques", de: "Ebenen" }
+    layers_empty { en: "No annotations yet — draw something to see its layer here.", zh: "还没有标注——画一个图形，图层会出现在这里。", tw: "還沒有標註——畫一個圖形，圖層會出現在這裡。", ja: "注釈はまだありません。描画するとここにレイヤーが表示されます。", ko: "주석이 없습니다. 그리면 여기에 레이어가 표시됩니다.", fr: "Aucune annotation — dessinez pour voir son calque ici.", de: "Noch keine Annotations — zeichne, um hier eine Ebene zu sehen." }
+    layers_visible { en: "Visible", zh: "显示", tw: "顯示", ja: "表示", ko: "보이기", fr: "Afficher", de: "Sichtbar" }
+    layers_lock { en: "Lock", zh: "锁定", tw: "鎖定", ja: "ロック", ko: "잠금", fr: "Verrouiller", de: "Sperren" }
+    layers_up { en: "Move up", zh: "上移", tw: "上移", ja: "前面へ", ko: "위로", fr: "Monter", de: "Nach oben" }
+    layers_down { en: "Move down", zh: "下移", tw: "下移", ja: "背面へ", ko: "아래로", fr: "Descendre", de: "Nach unten" }
+    layers_remove { en: "Delete layer", zh: "删除图层", tw: "刪除圖層", ja: "レイヤーを削除", ko: "레이어 삭제", fr: "Supprimer le calque", de: "Ebene löschen" }
     f_rotate90 { en: "Rotate 90° CW", zh: "顺时针 90°", tw: "順時針 90°", ja: "時計回り 90°", ko: "시계 방향 90°", fr: "Rotation 90° horaire", de: "90° im Uhrzeigersinn" }
     f_rotate270 { en: "Rotate 90° CCW", zh: "逆时针 90°", tw: "逆時針 90°", ja: "反時計回り 90°", ko: "반시계 90°", fr: "Rotation 90° anti-horaire", de: "90° gegen Uhrzeigersinn" }
     f_rotate180 { en: "Rotate 180°", zh: "旋转 180°", tw: "旋轉 180°", ja: "180° 回転", ko: "180° 회전", fr: "Rotation 180°", de: "180° drehen" }

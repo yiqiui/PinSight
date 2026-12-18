@@ -4,6 +4,23 @@ All notable changes to PinSight are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.15.0] - 2026-12-18
+
+### Added
+- **Annotation layer management.** Each mark now has a layer with visibility, lock and stacking order. A new Layers panel in the annotation toolbar lists all marks (newest first) with show/hide, lock, move up/down and delete; hidden marks are excluded from copy/save output. Layer state survives undo/redo. Pure `LayerStack` logic is covered by unit tests.
+- **MCP screenshots no longer include your pinboard.** Headless MCP captures now temporarily hide visible pins and restore their exact visibility afterwards, so AI clients see only the screen content.
+- **Linux native installer packages.** The release workflow now builds `.deb` (amd64 + arm64) and AppImage (x86_64 + aarch64) alongside the existing archives, with `.desktop` launcher and icon.
+- **Layer/MCP regression tests**: new unit tests for layer bookkeeping and capture visibility snapshot.
+
+### Changed
+- **New app icon and visual identity.** Replaced the terracotta viewfinder with a calm warm-cream "capture lens" mark — charcoal viewfinder brackets, terracotta lens and a pin stem — in the Claude/GPT restrained style. Regenerated `icon.png`, `icon.ico`, `tray.ico` and the tray glyph; the same language is used in the demo page and README.
+- **READMEs rewritten concise** (985 → ~100 lines each): project intro, one screenshot, short demo, feature table, a competitor comparison chart (install size / idle RAM / CPU / feature coverage / open source), honest limitations and dev commands. Routine configuration detail removed.
+- **Demo GIF regenerated** from a fresh live build (v0.15.0, new icon, four real pages).
+- **Version bumped to 0.15.0** across `Cargo.toml`, `Cargo.lock`, both README badges, Inno Setup and MCP health output.
+
+### Fixed
+- Font subsets regenerated so the new localised layer strings render in all seven languages.
+
 ## [Unreleased]
 
 ### Added

@@ -295,6 +295,7 @@ pub struct History {
 #[derive(Debug, Default)]
 struct HistoryEntry {
     annotations: Vec<Annotation>,
+    layers: Vec<LayerState>,
     image: Option<RgbaImage>,
 }
 
@@ -304,12 +305,25 @@ impl History {
 
     /// Call *before* mutating, with the current annotations and — when the base
     /// image is about to change (a filter) — a snapshot of it.
+    #[allow(dead_code)] // simple API kept for tests; UI uses record_layers
     pub fn record(&mut self, current: &[Annotation], image: Option<&RgbaImage>) {
+        self.record_layers(current, &LayerStack::default(), image);
+    }
+
+    /// Like [`Self::record`], also snapshotting the layer state. Used by the
+    /// layer panel so undo restores visibility / lock / order exactly.
+    pub fn record_layers(
+        &mut self,
+        current: &[Annotation],
+        layers: &LayerStack,
+        image: Option<&RgbaImage>,
+    ) {
         if self.past.len() >= Self::LIMIT {
             self.past.remove(0);
         }
         self.past.push(HistoryEntry {
             annotations: current.to_vec(),
+            layers: layers.snapshot(),
             image: image.cloned(),
         });
         self.future.clear();
@@ -318,31 +332,57 @@ impl History {
     /// Restore the previous state, if any. `current` becomes the redo target.
     /// Returns the annotation list and, when this step carried an image
     /// snapshot, that image.
+    #[allow(dead_code)] // covered by history tests; the UI uses undo_layers
     pub fn undo(
         &mut self,
         current: &[Annotation],
         image: &RgbaImage,
     ) -> Option<(Vec<Annotation>, Option<RgbaImage>)> {
+        self.undo_layers(current, &LayerStack::default(), image)
+            .map(|(a, _, i)| (a, i))
+    }
+
+    /// Undo including the layer stack snapshot.
+    pub fn undo_layers(
+        &mut self,
+        current: &[Annotation],
+        layers: &LayerStack,
+        image: &RgbaImage,
+    ) -> Option<(Vec<Annotation>, Vec<LayerState>, Option<RgbaImage>)> {
         let previous = self.past.pop()?;
         self.future.push(HistoryEntry {
             annotations: current.to_vec(),
+            layers: layers.snapshot(),
             image: Some(image.clone()),
         });
-        Some((previous.annotations, previous.image))
+        Some((previous.annotations, previous.layers, previous.image))
     }
 
     /// Re-apply the state undone by [`Self::undo`], if any.
+    #[allow(dead_code)] // covered by history tests; the UI uses redo_layers
     pub fn redo(
         &mut self,
         current: &[Annotation],
         image: &RgbaImage,
     ) -> Option<(Vec<Annotation>, Option<RgbaImage>)> {
+        self.redo_layers(current, &LayerStack::default(), image)
+            .map(|(a, _, i)| (a, i))
+    }
+
+    /// Redo including the layer stack snapshot.
+    pub fn redo_layers(
+        &mut self,
+        current: &[Annotation],
+        layers: &LayerStack,
+        image: &RgbaImage,
+    ) -> Option<(Vec<Annotation>, Vec<LayerState>, Option<RgbaImage>)> {
         let next = self.future.pop()?;
         self.past.push(HistoryEntry {
             annotations: current.to_vec(),
+            layers: layers.snapshot(),
             image: Some(image.clone()),
         });
-        Some((next.annotations, next.image))
+        Some((next.annotations, next.layers, next.image))
     }
 
     /// Forget everything — used when a new selection invalidates the past.
@@ -1109,5 +1149,299 @@ fn apply_mosaic(out: &mut RgbaImage, rect: &ImgRect, cell: u32, ox: f32, oy: f32
             x += cell;
         }
         y += cell;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Annotation layer management
+// ---------------------------------------------------------------------------
+
+/// Per-mark layer state. Kept separate from [`Annotation`] so every existing
+/// constructor stays unchanged and old snapshot histories keep working.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LayerState {
+    pub visible: bool,
+    pub locked: bool,
+}
+
+impl Default for LayerState {
+    fn default() -> Self {
+        Self {
+            visible: true,
+            locked: false,
+        }
+    }
+}
+
+/// The ordered layer stack. Index `i` stores the state of `annotations[i]`, so
+/// the topmost drawn mark is the last entry — the familiar "last added is on
+/// top" model used by every drawing app.
+#[derive(Debug, Clone, Default)]
+pub struct LayerStack {
+    states: Vec<LayerState>,
+}
+
+impl LayerStack {
+    pub fn len(&self) -> usize {
+        self.states.len()
+    }
+    #[allow(dead_code)] // used by the layer tests
+    pub fn is_empty(&self) -> bool {
+        self.states.is_empty()
+    }
+
+    /// Ensure the stack covers `len` marks. New marks start visible & unlocked.
+    pub fn sync(&mut self, len: usize) {
+        if self.states.len() < len {
+            self.states.resize(len, LayerState::default());
+        } else if self.states.len() > len {
+            self.states.truncate(len);
+        }
+    }
+
+    pub fn state(&self, index: usize) -> LayerState {
+        self.states.get(index).copied().unwrap_or_default()
+    }
+
+    pub fn set(&mut self, index: usize, state: LayerState) -> bool {
+        if index >= self.states.len() {
+            return false;
+        }
+        self.states[index] = state;
+        true
+    }
+
+    #[allow(dead_code)] // convenience API; the panel uses set_visible directly
+    pub fn toggle_visible(&mut self, index: usize) -> bool {
+        let mut s = self.state(index);
+        s.visible = !s.visible;
+        self.set(index, s)
+    }
+
+    #[allow(dead_code)] // convenience API; the panel uses set_locked directly
+    pub fn toggle_locked(&mut self, index: usize) -> bool {
+        let mut s = self.state(index);
+        s.locked = !s.locked;
+        self.set(index, s)
+    }
+
+    pub fn set_visible(&mut self, index: usize, visible: bool) -> bool {
+        let mut s = self.state(index);
+        s.visible = visible;
+        self.set(index, s)
+    }
+
+    pub fn set_locked(&mut self, index: usize, locked: bool) -> bool {
+        let mut s = self.state(index);
+        s.locked = locked;
+        self.set(index, s)
+    }
+
+    /// Move a layer in *display* order (newest first): `up` brings it on top.
+    pub fn move_display(&mut self, index: usize, up: bool) -> bool {
+        // Display index d maps to storage i = len-1-d. Moving up in display
+        // means moving towards the end of the storage vector.
+        self.move_by(index, up)
+    }
+
+    /// Remove one layer and shift the states above it down.
+    pub fn remove(&mut self, index: usize) -> bool {
+        if index >= self.states.len() {
+            return false;
+        }
+        self.states.remove(index);
+        true
+    }
+
+    pub fn clear(&mut self) {
+        self.states.clear();
+    }
+
+    /// Move a layer one step towards the front (`up`) or back (`down`).
+    /// Returns whether anything moved.
+    pub fn move_by(&mut self, index: usize, up: bool) -> bool {
+        let len = self.states.len();
+        if len < 2 {
+            return false;
+        }
+        let j = if up {
+            if index + 1 >= len {
+                return false;
+            }
+            index + 1
+        } else {
+            if index == 0 {
+                return false;
+            }
+            index - 1
+        };
+        self.states.swap(index, j);
+        true
+    }
+
+    /// Indices of marks that should be drawn: in order, skipping hidden ones.
+    /// Marks beyond the stack (not synced yet) are treated as visible, so a
+    /// missed `sync()` can never silently drop an annotation from the output.
+    pub fn visible_indices(&self, total: usize) -> Vec<usize> {
+        (0..total)
+            .filter(|&i| i >= self.states.len() || self.states[i].visible)
+            .collect()
+    }
+
+    pub fn locked(&self, index: usize) -> bool {
+        self.state(index).locked
+    }
+
+    /// Copy the layer states for history snapshots.
+    pub fn snapshot(&self) -> Vec<LayerState> {
+        self.states.clone()
+    }
+
+    /// Replace the whole stack from a history snapshot.
+    pub fn restore(&mut self, states: Vec<LayerState>) {
+        self.states = states;
+    }
+
+    /// Whether a mark is visible; out-of-range marks (not synced yet) show.
+    pub fn visible(&self, index: usize) -> bool {
+        index >= self.len() || self.state(index).visible
+    }
+}
+
+/// Filter a rasterisation to visible layers. Hidden marks never reach the
+/// output image, so copy/save always matches what the user sees on screen.
+pub fn rasterize_layers(
+    source: &RgbaImage,
+    crop: ImgRect,
+    annotations: &[Annotation],
+    layers: &LayerStack,
+) -> RgbaImage {
+    let visible: Vec<Annotation> = layers
+        .visible_indices(annotations.len())
+        .into_iter()
+        .map(|i| annotations[i].clone())
+        .collect();
+    rasterize(source, crop, &visible)
+}
+
+#[cfg(test)]
+mod layer_tests {
+    use super::*;
+
+    #[test]
+    fn new_marks_are_visible_and_unlocked() {
+        let mut l = LayerStack::default();
+        l.sync(3);
+        assert_eq!(l.len(), 3);
+        assert_eq!(l.state(0), LayerState::default());
+        assert!(l.visible(0));
+        assert!(!l.locked(1));
+    }
+
+    #[test]
+    fn toggles_and_reindex_after_remove() {
+        let mut l = LayerStack::default();
+        l.sync(3);
+        assert!(l.toggle_visible(1));
+        assert!(!l.state(1).visible);
+        assert!(l.toggle_locked(1));
+        assert!(l.locked(1));
+        assert_eq!(l.visible_indices(3), vec![0, 2]);
+        assert!(l.remove(0));
+        assert_eq!(l.len(), 2);
+        // The former layer 1 (hidden) is now index 0.
+        assert!(!l.state(0).visible);
+    }
+
+    #[test]
+    fn reorder_and_bounds() {
+        let mut l = LayerStack::default();
+        l.sync(2);
+        assert!(l.toggle_locked(0));
+        assert!(l.move_by(0, true));
+        assert!(l.locked(1));
+        assert!(!l.move_by(1, true));
+        assert!(!l.toggle_visible(9));
+        l.clear();
+        assert!(l.is_empty());
+    }
+
+    #[test]
+    fn layer_state_survives_undo_and_redo() {
+        let source = RgbaImage::new(4, 4);
+        let marks = vec![Annotation::Rect {
+            rect: ImgRect::from_min_size(0.0, 0.0, 2.0, 2.0),
+            color: [255, 0, 0, 255],
+            width: 1.0,
+        }];
+        let mut layers = LayerStack::default();
+        layers.sync(1);
+        let mut history = History::default();
+        let before: Vec<Annotation> = vec![];
+        history.record_layers(&before, &layers, None);
+        // Mutate: add a mark and hide its layer.
+        let mut current = marks.clone();
+        layers.set_visible(0, false);
+        history.record_layers(&current, &LayerStack::default(), None);
+        // Undo the hide using the layers snapshot taken before it.
+        let mut h2 = History::default();
+        h2.record_layers(&current, &layers, None);
+        current.pop();
+        layers.set_visible(0, true);
+        let (restored_a, restored_l, _) = h2
+            .undo_layers(&current, &layers, &source)
+            .expect("undo entry exists");
+        assert_eq!(restored_a.len(), 1);
+        assert!(!restored_l[0].visible);
+        // Redo returns to the cleared state.
+        let (redone_a, _, _) = h2
+            .redo_layers(&restored_a, &LayerStack::default(), &source)
+            .expect("redo entry exists");
+        assert!(redone_a.is_empty());
+    }
+
+    #[test]
+    fn unsynced_marks_are_never_dropped() {
+        let l = LayerStack::default(); // no state recorded
+        assert_eq!(l.visible_indices(3), vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn display_reorder_swaps_adjacent_slots() {
+        let mut l = LayerStack::default();
+        l.sync(3);
+        assert!(l.toggle_locked(2));
+        // Slot 2 is display #0 (newest). Moving it down swaps with slot 1.
+        assert!(l.move_display(2, false));
+        assert!(l.locked(1));
+    }
+
+    #[test]
+    fn hidden_marks_are_excluded_from_rasterisation() {
+        let source = RgbaImage::new(8, 8);
+        let marks = vec![
+            Annotation::Rect {
+                rect: ImgRect::from_min_size(0.0, 0.0, 8.0, 8.0),
+                color: [255, 0, 0, 255],
+                width: 1.0,
+            },
+            Annotation::Ellipse {
+                rect: ImgRect::from_min_size(0.0, 0.0, 8.0, 8.0),
+                color: [0, 255, 0, 255],
+                width: 1.0,
+            },
+        ];
+        let mut layers = LayerStack::default();
+        layers.sync(2);
+        assert!(layers.toggle_visible(0));
+        let out = rasterize_layers(
+            &source,
+            ImgRect::from_min_size(0.0, 0.0, 8.0, 8.0),
+            &marks,
+            &layers,
+        );
+        let full = rasterize(&source, ImgRect::from_min_size(0.0, 0.0, 8.0, 8.0), &marks);
+        // Hidden rect means only the green ellipse is drawn -> pixels differ.
+        assert!(out.as_raw() != full.as_raw());
     }
 }
