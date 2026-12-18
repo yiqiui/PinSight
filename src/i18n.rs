@@ -240,8 +240,7 @@ strings! {
     win_maximize { en: "Fullscreen", zh: "全屏", tw: "全螢幕", ja: "全画面", ko: "전체 화면", fr: "Plein écran", de: "Vollbild" }
     win_restore { en: "Exit fullscreen", zh: "退出全屏", tw: "結束全螢幕", ja: "全画面を終了", ko: "전체 화면 종료", fr: "Quitter le plein écran", de: "Vollbild beenden" }
     win_close { en: "Close", zh: "关闭", tw: "關閉", ja: "閉じる", ko: "닫기", fr: "Fermer", de: "Schließen" }
-    custom_titlebar { en: "Custom title bar", zh: "自绘标题栏", tw: "自繪標題列", ja: "カスタムタイトルバー", ko: "사용자 지정 제목 표시줄", fr: "Barre de titre personnalisée", de: "Eigene Titelleiste" }
-    custom_titlebar_hint { en: "A calm, theme-matching window bar in place of the system caption. Double-click it to toggle fullscreen; turn off for the native frame.", zh: "用与主题一致的克制窗口栏替代系统标题栏，双击切换全屏；关闭后恢复系统原生标题栏。", tw: "以與主題一致的簡潔視窗欄取代系統標題列，按兩下切換全螢幕；關閉後恢復系統原生標題列。", ja: "テーマに合わせた静かなウィンドウバーでシステムのキャプションを置き換えます。ダブルクリックで全画面切替、オフで元の枠に戻ります。", ko: "테마와 어울리는 차분한 창 표시줄로 시스템 제목 표시줄을 대체합니다. 더블 클릭으로 전체 화면을 전환하고, 끄면 기본 테두리로 돌아갑니다.", fr: "Une barre de fenêtre discrète assortie au thème remplace la barre système. Double-cliquez pour le plein écran ; désactivez pour le cadre natif.", de: "Eine ruhige, designpassende Fensterleiste ersetzt die Systemtitelleiste. Doppelklick schaltet Vollbild um; ausgeschaltet wird der native Rahmen verwendet." }
+    titlebar_hint { en: "The title bar follows your theme and doubles as the fullscreen toggle. The window always uses this single, consistent style.", zh: "标题栏与主题一致，双击切换全屏；窗口统一采用这套样式，无需另外开关。", tw: "標題列與主題一致，按兩下可切換全螢幕；視窗統一使用這套樣式，不需額外開關。", ja: "タイトルバーはテーマに合わせて表示され、ダブルクリックで全画面を切り替えます。ウィンドウは常にこの統一スタイルです。", ko: "제목 표시줄은 테마를 따르며 두 번 클릭하면 전체 화면을 전환합니다. 창은 항상 이 일관된 스타일을 사용합니다.", fr: "La barre de titre suit votre thème et sert de bascule plein écran. La fenêtre utilise toujours ce style unique.", de: "Die Titelleiste folgt Ihrem Thema und schaltet per Doppelklick den Vollbildmodus. Das Fenster nutzt stets diesen einen Stil." }
     start_fullscreen { en: "Start fullscreen", zh: "启动时全屏", tw: "啟動時全螢幕", ja: "起動時に全画面", ko: "시작 시 전체 화면", fr: "Démarrer en plein écran", de: "Im Vollbild starten" }
     start_fullscreen_hint { en: "Open the main window without the desktop frame; the title bar restores it.", zh: "主窗口以全屏打开，标题栏可随时退出全屏。", tw: "主視窗以全螢幕開啟，標題列可隨時結束全螢幕。", ja: "メインウィンドウを全画面で開きます。タイトルバーで終了できます。", ko: "주 창을 전체 화면으로 엽니다. 제목 표시줄에서 종료할 수 있습니다.", fr: "Ouvre la fenêtre principale sans le cadre du bureau ; la barre permet d'en sortir.", de: "Hauptfenster ohne Desktop-Rahmen öffnen; die Titelleiste beendet den Vollbildmodus." }
     // Shown once at startup when the on-disk `config.json` could not be parsed:
@@ -660,7 +659,7 @@ strings! {
     tab_appearance { en: "Appearance", zh: "外观", tw: "外觀", ja: "外観", ko: "모양", fr: "Apparence", de: "Aussehen" }
     tab_output { en: "Output", zh: "输出", tw: "輸出", ja: "出力", ko: "출력", fr: "Sortie", de: "Ausgabe" }
     tab_about { en: "About", zh: "关于", tw: "關於", ja: "情報", ko: "정보", fr: "À propos", de: "Über" }
-    settings_group_common { en: "Common", zh: "常用", tw: "常用", ja: "よく使うもの", ko: "자주 사용", fr: "Courants", de: "Häufig" }
+    settings_group_common { en: "General", zh: "常规", tw: "一般", ja: "一般", ko: "일반", fr: "Général", de: "Allgemein" }
     settings_group_system { en: "System", zh: "系统", tw: "系統", ja: "システム", ko: "시스템", fr: "Système", de: "System" }
     sec_background { en: "Background image", zh: "背景图片", tw: "背景圖片", ja: "背景画像", ko: "배경 이미지", fr: "Image de fond", de: "Hintergrundbild" }
     bg_none { en: "None — flat theme colour", zh: "无 — 纯色主题背景", tw: "無 — 純色主題背景", ja: "なし — 単色テーマ", ko: "없음 — 단색 테마", fr: "Aucune — couleur unie", de: "Keins — einfache Farbe" }

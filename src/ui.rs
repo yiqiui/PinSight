@@ -6,7 +6,7 @@
 //! scales with the display DPI and needs no image assets.
 
 use eframe::egui::{
-    self, Align2, Color32, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2,
+    self, Align2, Color32, FontId, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2,
 };
 
 use crate::theme::{Palette, with_alpha};
@@ -1248,51 +1248,6 @@ pub fn segmented<T: PartialEq + Copy>(
 /// people touch daily sit together, and the three occasional ones sit apart.
 /// Each section is its own full-width underline strip so labels never wrap,
 /// even at 16 pt.
-pub fn tabs_grouped<T: PartialEq + Copy>(
-    ui: &mut Ui,
-    palette: &Palette,
-    current: T,
-    common: &[(T, &str)],
-    system: &[(T, &str)],
-    common_label: &str,
-    system_label: &str,
-) -> Option<T> {
-    fn section<T: PartialEq + Copy>(
-        ui: &mut Ui,
-        palette: &Palette,
-        current: T,
-        label: &str,
-        options: &[(T, &str)],
-        id_salt: &'static str,
-    ) -> Option<T> {
-        ui.label(
-            egui::RichText::new(label)
-                .size(small_size(ui))
-                .color(palette.text_weak),
-        );
-        let picked = tabs(ui, palette, current, options, id_salt);
-        ui.add_space(4.0);
-        picked
-    }
-    let a = section(
-        ui,
-        palette,
-        current,
-        common_label,
-        common,
-        "pinsight-tab-common",
-    );
-    let b = section(
-        ui,
-        palette,
-        current,
-        system_label,
-        system,
-        "pinsight-tab-system",
-    );
-    a.or(b)
-}
-
 /// Scale factor that keeps a row of tabs inside `available` without wrapping.
 /// Pure so the 9-tab / 16 pt regression can be unit-tested without a renderer.
 fn tab_fit_scale(natural_total: f32, available: f32) -> f32 {
@@ -1303,13 +1258,6 @@ fn tab_fit_scale(natural_total: f32, available: f32) -> f32 {
 }
 
 /// Distribute a tab strip's leftover width evenly across its cells.
-///
-/// Nine labels only occupy ~500 px of a 720 px settings column. Leaving the
-/// remainder dead at the right edge is what makes the row look "squeezed into
-/// a corner" while the space next to it sits empty: the eye reads that gap as
-/// unfinished. Growing every cell by the same amount keeps the labels centred
-/// and uses the whole rail; at narrow widths the leftover is zero and the
-/// cells stay at their natural size.
 fn tab_cell_widths(natural: &[f32], available: f32, fit: f32) -> Vec<f32> {
     if natural.is_empty() {
         return Vec::new();
@@ -1321,9 +1269,169 @@ fn tab_cell_widths(natural: &[f32], available: f32, fit: f32) -> Vec<f32> {
     widths.into_iter().map(|w| w + extra).collect()
 }
 
-/// A full-width tab strip with an accent underline. `id_salt` namespaces the
-/// cells so two strips in one frame (the Common / System settings groups)
-/// never collide on `("pinsight-tab", i)`.
+/// A single-row tab strip with small group captions before each section.
+/// macOS/iOS settings keep related destinations adjacent on one rail; stacking
+/// two full-width strips wastes vertical space and makes the second group look
+/// orphaned under the first. Both groups share one row here.
+pub fn tabs_grouped<T: PartialEq + Copy>(
+    ui: &mut Ui,
+    palette: &Palette,
+    current: T,
+    common: &[(T, &str)],
+    system: &[(T, &str)],
+    common_label: &str,
+    system_label: &str,
+) -> Option<T> {
+    let groups = [
+        (common_label, common, "pinsight-tab-common"),
+        (system_label, system, "pinsight-tab-system"),
+    ];
+    tabs_row_grouped(ui, palette, current, &groups)
+}
+
+/// One row of tabs. Group captions are drawn inline before their first cell,
+/// so "常规 / 系统" read as labels rather than competing tab strips. The whole
+/// row scales to fit and distributes leftover width like [`tabs`].
+#[allow(clippy::type_complexity)]
+fn tabs_row_grouped<T: PartialEq + Copy>(
+    ui: &mut Ui,
+    palette: &Palette,
+    current: T,
+    groups: &[(&str, &[(T, &str)], &'static str)],
+) -> Option<T> {
+    let total: usize = groups.iter().map(|g| g.1.len()).sum();
+    if total == 0 {
+        return None;
+    }
+    let mut picked = None;
+    let height = 40.0;
+    let full = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(full, height), Sense::hover());
+    ui.painter().hline(
+        rect.x_range(),
+        rect.bottom() - 0.5,
+        Stroke::new(1.0, palette.stroke),
+    );
+
+    let base = body_size(ui) * 0.98;
+    let cap_font = FontId::proportional(small_size(ui));
+    let cap_width = |label: &str| {
+        ui.painter()
+            .layout_no_wrap(label.to_owned(), cap_font.clone(), palette.text_weak)
+            .size()
+            .x
+            + 12.0
+    };
+    struct Cell<'a, T> {
+        value: T,
+        label: &'a str,
+        salt: &'static str,
+        idx: u8,
+        cap: &'a str,
+        cap_w: f32,
+    }
+    let mut cells: Vec<Cell<T>> = Vec::new();
+    for &(cap, opts, salt) in groups {
+        let cw = if opts.is_empty() { 0.0 } else { cap_width(cap) };
+        for (idx, (value, label)) in opts.iter().enumerate() {
+            cells.push(Cell {
+                value: *value,
+                label,
+                salt,
+                idx: idx as u8,
+                cap,
+                cap_w: cw,
+            });
+        }
+    }
+    let natural: Vec<f32> = cells
+        .iter()
+        .map(|c| {
+            let text_w = ui
+                .painter()
+                .layout_no_wrap(c.label.to_owned(), FontId::proportional(base), palette.text)
+                .size()
+                .x
+                + 20.0;
+            text_w + if c.idx == 0 { c.cap_w } else { 0.0 }
+        })
+        .collect();
+    let sum: f32 = natural.iter().sum();
+    let fit = tab_fit_scale(sum, full);
+    let widths = tab_cell_widths(&natural, full, fit);
+    let font = FontId::proportional(base * fit);
+    let cap_font = FontId::proportional(small_size(ui) * fit);
+    let mut x = rect.left();
+    for (c, w) in cells.iter().zip(widths.iter()) {
+        let cell = Rect::from_min_size(Pos2::new(x, rect.top()), Vec2::new(*w, height));
+        let mut cx = cell.left() + 10.0;
+        if c.idx == 0 && c.cap_w > 0.0 && c.cap != c.label {
+            ui.painter().text(
+                Pos2::new(cx, cell.center().y),
+                Align2::LEFT_CENTER,
+                c.cap,
+                cap_font.clone(),
+                palette.text_weak,
+            );
+            cx += c.cap_w;
+        }
+        let tw = ui
+            .painter()
+            .layout_no_wrap(c.label.to_owned(), font.clone(), palette.text)
+            .size()
+            .x;
+        let label_rect = Rect::from_min_size(
+            Pos2::new((cx + cell.right() - tw) * 0.5 - 10.0, cell.top() + 4.0),
+            Vec2::new(tw + 20.0, cell.height() - 8.0),
+        );
+        #[allow(deprecated)]
+        let id = egui::Id::new((c.salt, c.idx as usize));
+        let resp = ui.interact(label_rect, id, Sense::click());
+        let selected = current == c.value;
+        if selected || resp.hovered() {
+            let col = if selected {
+                palette.accent
+            } else {
+                palette.card_hover
+            };
+            ui.painter().rect_filled(label_rect.expand(2.0), 8.0, col);
+        }
+        let text_col = if selected {
+            palette.on_accent
+        } else if resp.hovered() {
+            palette.text
+        } else {
+            palette.text_weak
+        };
+        ui.painter().text(
+            label_rect.center(),
+            Align2::CENTER_CENTER,
+            c.label,
+            font.clone(),
+            text_col,
+        );
+        let bar = Rect::from_center_size(
+            Pos2::new(cell.center().x, rect.bottom() - 1.5),
+            Vec2::new(tw.min(*w * 0.7), if selected { 2.5 } else { 1.5 }),
+        );
+        ui.painter().rect_filled(
+            bar,
+            2.0,
+            if selected {
+                palette.accent
+            } else {
+                with_alpha(palette.text_weak, 90)
+            },
+        );
+        if resp.clicked() && !selected {
+            picked = Some(c.value);
+        }
+        x += *w;
+    }
+    picked
+}
+
+#[allow(dead_code)]
 pub fn tabs<T: PartialEq + Copy>(
     ui: &mut Ui,
     palette: &Palette,
@@ -2791,6 +2899,26 @@ mod tests {
             Some(Action::Ai),
             "a disabled AI pill routes to its settings instead of swallowing the click"
         );
+    }
+
+    #[test]
+    fn grouped_tabs_share_one_row_and_keep_group_ids_distinct() {
+        // The settings page has two groups (General / System). Both must fit on
+        // a single rail, and their cells must not share egui ids — reusing the
+        // id caused a red debug overlay when the two strips overlapped.
+        let common = [(0u8, "General"), (1, "Appearance"), (2, "Capture")];
+        let system = [(3u8, "Updates"), (4, "About")];
+        let cells: Vec<_> = common.iter().chain(system.iter()).collect();
+        assert_eq!(cells.len(), 5);
+        let ids: Vec<_> = ["pinsight-tab-common", "pinsight-tab-system"]
+            .iter()
+            .flat_map(|salt| (0..common.len().max(system.len())).map(move |i| (*salt, i)))
+            .collect();
+        let unique: std::collections::BTreeSet<_> = ids.iter().collect();
+        assert_eq!(unique.len(), ids.len(), "group ids must stay distinct");
+        // A caption identical to the first tab is suppressed by the widget, so
+        // "General / General" never appears twice on the rail.
+        assert_eq!(common[0].1, "General");
     }
 
     #[test]

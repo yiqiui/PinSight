@@ -213,7 +213,13 @@ jobs:
           mkdir -p "$stage"
           cp "target/${{ matrix.target }}/release/${{ matrix.artifact }}" "$stage/"
           cp README.md LICENSE config.example.json "$stage/"
-          cp -r assets "$stage/"
+          # Ship only the current icon + UI fonts. The asset folder also holds
+          # icon_artwork_src.png / make_pinsight_icon.py (design source and
+          # generator): copying the whole folder put an old artwork image in
+          # every release zip, which users saw as "the icon is not the new one".
+          mkdir -p "$stage/assets"
+          cp assets/icon.png assets/icon.ico assets/tray.ico "$stage/assets/"
+          cp assets/*.ttf "$stage/assets/"
           echo "$version" > "$stage/VERSION"
           printf '%s\n' "${GITHUB_SHA}" > "$stage/COMMIT"
           if [ "${{ runner.os }}" = "Windows" ]; then
