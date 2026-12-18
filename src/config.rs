@@ -679,6 +679,10 @@ pub struct UiPrefs {
     /// caption. The struct-level `#[serde(default)]` uses `UiPrefs::default()`
     /// so a missing key correctly opts into the new bar.
     pub custom_titlebar: bool,
+    /// Start the main window fullscreen. Useful on a single-display desk where
+    /// the capture workflow wants the whole screen; Escape leaves fullscreen.
+    #[serde(default)]
+    pub start_fullscreen: bool,
     /// Inner size of the main window from the last session, in logical points.
     ///
     /// Every desktop app whose window is the primary surface remembers how big
@@ -698,6 +702,7 @@ impl Default for UiPrefs {
             home_layout_v2: true,
             liquid_glass: false,
             custom_titlebar: true,
+            start_fullscreen: false,
             window_size: None,
         }
     }
@@ -1863,6 +1868,7 @@ mod tests {
         assert!(cfg.ui_prefs.home_layout_v2);
         assert!(!cfg.ui_prefs.onboarding_done);
         assert!(cfg.ui_prefs.custom_titlebar);
+        assert!(!cfg.ui_prefs.start_fullscreen);
         // The AI + MCP block ships too, so a copy-paste config documents it.
         assert!(!cfg.ai.enabled);
         assert_eq!(cfg.ai.base_url, "https://api.openai.com/v1");
@@ -2085,6 +2091,17 @@ mod tests {
         // into the new bar from the struct default, not fall back to bool's
         // false via a field-level serde default.
         assert!(cfg.ui_prefs.custom_titlebar);
+        assert!(
+            !cfg.ui_prefs.start_fullscreen,
+            "older configs stay windowed"
+        );
+    }
+
+    #[test]
+    fn a_legacy_ui_prefs_block_keeps_the_fullscreen_default() {
+        let older = r#"{"ui_prefs": {"custom_titlebar": true}}"#;
+        let cfg: Config = serde_json::from_str(older).unwrap();
+        assert!(!cfg.ui_prefs.start_fullscreen);
     }
 
     #[test]

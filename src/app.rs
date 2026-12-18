@@ -5317,13 +5317,13 @@ impl PinSightApp {
         }
     }
 
-    /// Theme-matching window bar drawn in place of the OS caption. The strip
-    /// (except the buttons) is a drag handle; double-click toggles maximize,
+    /// Native-looking title bar drawn in place of the OS caption. The strip
+    /// (except the buttons) is a drag handle; double-click toggles fullscreen,
     /// like a native title bar.
     fn custom_title_bar(&mut self, ui: &mut egui::Ui, p: &Palette) {
         let t = self.tr.tr;
         let height = ui::title_bar_height(ui);
-        let maximized = ui.input(|i| i.viewport().maximized).unwrap_or(false);
+        let fullscreen = ui.input(|i| i.viewport().fullscreen).unwrap_or(false);
         let rail_fill = p.rail_fill();
 
         let (rect, response) = ui.allocate_exact_size(
@@ -5338,7 +5338,7 @@ impl PinSightApp {
         }
         if response.double_clicked() {
             ui.ctx()
-                .send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+                .send_viewport_cmd(egui::ViewportCommand::Fullscreen(!fullscreen));
         }
 
         if ui.is_rect_visible(rect) {
@@ -5353,25 +5353,19 @@ impl PinSightApp {
                 egui::Stroke::new(0.5, p.stroke),
             );
 
-            // App mark + title, vertically centred. Leave room on the right
-            // for the three window controls.
+            // App mark: the same viewfinder used by the nav rail, flat and
+            // without a rounded plate, so the bar reads as one calm surface.
+            let mark_size = (height - 14.0).clamp(16.0, 22.0);
             let mark = egui::Rect::from_center_size(
-                egui::pos2(rect.left() + 16.0, rect.center().y),
-                egui::Vec2::splat((height - 12.0).min(20.0)),
+                egui::pos2(rect.left() + 14.0 + mark_size * 0.5, rect.center().y),
+                egui::Vec2::splat(mark_size),
             );
-            painter.rect_filled(mark, mark.width() * 0.28, p.accent);
-            ui::paint_icon(
-                painter,
-                mark.shrink(mark.width() * 0.26),
-                Icon::Crop,
-                p.on_accent,
-                2.0,
-            );
+            ui::paint_icon(painter, mark, Icon::Crop, p.accent, 1.9);
             painter.text(
-                egui::pos2(mark.right() + 10.0, rect.center().y),
+                egui::pos2(mark.right() + 9.0, rect.center().y),
                 egui::Align2::LEFT_CENTER,
                 "PinSight",
-                egui::FontId::proportional(ui::body_size(ui) * 1.05),
+                egui::FontId::proportional(ui::body_size(ui) * 0.95),
                 p.text,
             );
         }
@@ -5397,13 +5391,13 @@ impl PinSightApp {
                     // modal-dialog dismissal still apply.
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
-                let (icon, tip) = if maximized {
+                let (icon, tip) = if fullscreen {
                     (Icon::Restore, t.win_restore)
                 } else {
                     (Icon::Maximize, t.win_maximize)
                 };
                 if ui::icon_button(ui, p, icon, false, tip).clicked() {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!fullscreen));
                 }
                 if ui::icon_button(ui, p, Icon::Minimize, false, t.win_minimize).clicked() {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
@@ -7486,6 +7480,14 @@ impl PinSightApp {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(!bar));
                 }
             });
+            ui::field_row(ui, p, t.start_fullscreen, |ui| {
+                let mut full = self.config.ui_prefs.start_fullscreen;
+                if ui::toggle(ui, p, &mut full).changed() {
+                    self.config.ui_prefs.start_fullscreen = full;
+                    let _ = self.config.save();
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(full));
+                }
+            });
             ui.horizontal(|ui| {
                 ui.add_space(ui::field_label_width(ui.available_width()) + 8.0);
                 ui.label(
@@ -7500,6 +7502,14 @@ impl PinSightApp {
                 ui.add_space(ui::field_label_width(ui.available_width()) + 8.0);
                 ui.label(
                     egui::RichText::new(t.liquid_glass_hint)
+                        .size(ui::scaled(ui, 11.0))
+                        .color(p.text_weak),
+                );
+            });
+            ui.horizontal(|ui| {
+                ui.add_space(ui::field_label_width(ui.available_width()) + 8.0);
+                ui.label(
+                    egui::RichText::new(t.start_fullscreen_hint)
                         .size(ui::scaled(ui, 11.0))
                         .color(p.text_weak),
                 );
