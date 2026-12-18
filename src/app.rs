@@ -493,6 +493,10 @@ pub struct PinSightApp {
     auto_cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     next_pin_id: u64,
     root_restore: Option<egui::Pos2>,
+    /// Pins temporarily hidden for a headless MCP capture, with the visibility
+    /// each pin had before. Restored immediately after the grab so the user's
+    /// pinboard looks exactly the same afterwards.
+    pins_hidden_for_capture: Vec<(u64, bool)>,
     pending_area: Option<PendingArea>,
     /// Whether the main window has already been parked for the pending capture.
     /// A delayed capture parks only when its countdown ends, so the user can
@@ -798,6 +802,7 @@ impl PinSightApp {
             auto_cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             next_pin_id: 1,
             root_restore: None,
+            pins_hidden_for_capture: Vec::new(),
             pending_area: None,
             pending_parked: false,
             pending_park_at: None,
@@ -2027,6 +2032,13 @@ impl PinSightApp {
                 Ok((image, path))
             })();
 
+            // Bring back the pins we hid for a clean MCP screenshot, in the
+            // exact visibility state they had before the grab.
+            for (id, was_visible) in self.pins_hidden_for_capture.drain(..) {
+                if let Some(pin) = self.pins.iter_mut().find(|pin| pin.id == id) {
+                    pin.set_visible(was_visible);
+                }
+            }
             self.restore_root(ctx);
             match captured {
                 Ok((image, path)) => {
@@ -2078,6 +2090,23 @@ impl PinSightApp {
                 if self.busy_with_capture() {
                     let _ = reply.send(Err("a capture is already in progress".into()));
                     return;
+                }
+                // MCP screenshots should contain only the screen content, not
+                // our own pinboard. Hide every currently visible pin before
+                // the grab and remember its previous state; `finish_capture`
+                // restores it. Invisible pins (hidden group / global toggle)
+                // stay invisible.
+                self.pins_hidden_for_capture = crate::pin::capture_hidden_snapshot(
+                    &self
+                        .pins
+                        .iter()
+                        .map(|pin| (pin.id, pin.is_visible()))
+                        .collect::<Vec<_>>(),
+                );
+                for pin in &mut self.pins {
+                    if pin.is_visible() {
+                        pin.set_visible(false);
+                    }
                 }
                 self.park_root(ctx);
                 self.pending_mcp = Some(PendingMcpCapture {

@@ -5,7 +5,7 @@
 use eframe::egui;
 use image::RgbaImage;
 
-use crate::annotate::{self, ACCENT, Annotation, History, ImgRect, Tool};
+use crate::annotate::{self, ACCENT, Annotation, History, ImgRect, LayerStack, Tool};
 use crate::capture::MonitorInfo;
 use crate::i18n::Strings;
 use crate::theme::{self, Palette};
@@ -184,6 +184,10 @@ pub struct CaptureSession {
     pub color: [u8; 4],
     pub width: f32,
     pub annotations: Vec<Annotation>,
+    /// Per-annotation visibility/lock state (annotation layer management).
+    pub layers: LayerStack,
+    /// Whether the layer list panel is open.
+    layers_open: bool,
     /// Snapshot history behind [`CaptureSession::undo`] / [`CaptureSession::redo`].
     history: History,
     /// In-flight text annotation: the click anchor plus the buffer being typed.
@@ -286,6 +290,8 @@ impl CaptureSession {
             width: 3.0,
             prefs: OverlayPrefs::default(),
             annotations: Vec::new(),
+            layers: LayerStack::default(),
+            layers_open: false,
             history: History::default(),
             editing: None,
             ime_on: false,
@@ -479,13 +485,15 @@ impl CaptureSession {
                     .filter(|p| screen.contains(*p))
                     .unwrap_or_else(|| screen.center());
                 let at = to_img(hover);
-                self.history.record(&self.annotations, None);
+                self.history
+                    .record_layers(&self.annotations, &self.layers, None);
                 self.annotations.push(Annotation::Text {
                     at,
                     text,
                     color: self.color,
                     size: self.text_size(),
                 });
+                self.sync_layers();
             }
         }
 
@@ -563,8 +571,13 @@ impl CaptureSession {
         }
 
         // Annotations.
-        for annotation in self.annotations.iter().chain(self.active.iter()) {
-            annotate::preview(ui.painter(), annotation, screen, scale, &self.image);
+        for (i, annotation) in self.annotations.iter().enumerate() {
+            if self.layers.visible(i) {
+                annotate::preview(ui.painter(), annotation, screen, scale, &self.image);
+            }
+        }
+        if let Some(active) = &self.active {
+            annotate::preview(ui.painter(), active, screen, scale, &self.image);
         }
 
         self.show_magnifier(ui, screen, scale);
@@ -638,8 +651,10 @@ impl CaptureSession {
                 let img = to_img(pos);
                 let annotation = self.make_annotation(img, img);
                 if annotation_is_visible(&annotation) {
-                    self.history.record(&self.annotations, None);
+                    self.history
+                        .record_layers(&self.annotations, &self.layers, None);
                     self.annotations.push(annotation);
+                    self.sync_layers();
                 }
             }
         }
@@ -685,6 +700,10 @@ impl CaptureSession {
         if self.filter_panel_open {
             self.show_filter_panel(ui, screen);
         }
+        // Floating annotation-layer panel (if open).
+        if self.layers_open {
+            self.show_layers_panel(ui, screen);
+        }
 
         // Hint line at the top center while no selection exists.
         if self.selection.is_none() && self.prefs.hints {
@@ -718,6 +737,130 @@ impl CaptureSession {
         }
 
         None
+    }
+
+    /// Floating annotation-layer panel. Lists every mark in stacking order
+    /// with visibility / lock / reorder / delete controls. Every change is an
+    /// undoable step, so layer edits behave like any other annotation change.
+    fn show_layers_panel(&mut self, ui: &mut egui::Ui, screen: egui::Rect) {
+        let p = self.palette;
+        let t = self.tr;
+        let panel_w = 330.0;
+        let pos = egui::pos2(
+            (screen.center().x - panel_w * 0.5).clamp(
+                screen.left() + 8.0,
+                (screen.right() - panel_w - 8.0).max(screen.left() + 8.0),
+            ),
+            (screen.bottom() - 150.0).max(screen.top() + 8.0),
+        );
+        egui::Area::new(egui::Id::new(("pinsight-layers", self.monitor.id)))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos)
+            .show(ui.ctx(), |ui| {
+                egui::Frame::NONE
+                    .fill(p.card)
+                    .stroke(egui::Stroke::new(1.0, p.stroke))
+                    .corner_radius(12)
+                    .inner_margin(egui::Margin::symmetric(10, 8))
+                    .shadow(egui::epaint::Shadow {
+                        offset: [0, 6],
+                        blur: 18,
+                        spread: 0,
+                        color: egui::Color32::from_black_alpha(90),
+                    })
+                    .show(ui, |ui| {
+                        ui.set_width(panel_w);
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new(t.layers_title).strong().color(p.text));
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui.small_button(t.f_close).clicked() {
+                                        self.layers_open = false;
+                                    }
+                                },
+                            );
+                        });
+                        ui.separator();
+                        self.sync_layers();
+                        if self.annotations.is_empty() {
+                            ui.label(
+                                egui::RichText::new(t.layers_empty)
+                                    .size(ui::small_size(ui))
+                                    .color(p.text_weak),
+                            );
+                            return;
+                        }
+                        // Newest on top: show the stack reversed.
+                        let len = self.annotations.len();
+                        for display in 0..len {
+                            let i = len - 1 - display;
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing = egui::vec2(3.0, 0.0);
+                                ui.label(
+                                    egui::RichText::new(format!("{}", display + 1))
+                                        .monospace()
+                                        .color(p.text_weak),
+                                );
+                                let mut vis = self.layers.state(i).visible;
+                                if ui.checkbox(&mut vis, t.layers_visible).clicked() {
+                                    self.history.record_layers(
+                                        &self.annotations,
+                                        &self.layers,
+                                        None,
+                                    );
+                                    self.layers.set_visible(i, vis);
+                                }
+                                let mut lock = self.layers.locked(i);
+                                if ui.checkbox(&mut lock, t.layers_lock).clicked() {
+                                    self.history.record_layers(
+                                        &self.annotations,
+                                        &self.layers,
+                                        None,
+                                    );
+                                    self.layers.set_locked(i, lock);
+                                }
+                                if ui.small_button("↑").on_hover_text(t.layers_up).clicked() {
+                                    self.history.record_layers(
+                                        &self.annotations,
+                                        &self.layers,
+                                        None,
+                                    );
+                                    // Both the draw order (annotations) and their
+                                    // layer state must move together.
+                                    if i + 1 < len {
+                                        self.annotations.swap(i, i + 1);
+                                    }
+                                    self.layers.move_display(i, true);
+                                }
+                                if ui.small_button("↓").on_hover_text(t.layers_down).clicked() {
+                                    self.history.record_layers(
+                                        &self.annotations,
+                                        &self.layers,
+                                        None,
+                                    );
+                                    if i > 0 {
+                                        self.annotations.swap(i, i - 1);
+                                    }
+                                    self.layers.move_display(i, false);
+                                }
+                                if ui
+                                    .small_button("×")
+                                    .on_hover_text(t.layers_remove)
+                                    .clicked()
+                                {
+                                    self.history.record_layers(
+                                        &self.annotations,
+                                        &self.layers,
+                                        None,
+                                    );
+                                    self.annotations.remove(i);
+                                    self.layers.remove(i);
+                                }
+                            });
+                        }
+                    });
+            });
     }
 
     /// Floating whole-image "Adjustments" panel: rotate, flip, grayscale,
@@ -770,7 +913,11 @@ impl CaptureSession {
                             for f in crate::filters::Filter::PANEL {
                                 let label = filter_label(f, t);
                                 if ui.button(label).clicked() {
-                                    self.history.record(&self.annotations, Some(&self.image));
+                                    self.history.record_layers(
+                                        &self.annotations,
+                                        &self.layers,
+                                        Some(&self.image),
+                                    );
                                     self.image = crate::filters::apply(&self.image, f);
                                     self.texture = None;
                                 }
@@ -1000,19 +1147,32 @@ impl CaptureSession {
         if draft.buffer.trim().is_empty() {
             return;
         }
-        self.history.record(&self.annotations, None);
+        self.history
+            .record_layers(&self.annotations, &self.layers, None);
         self.annotations.push(Annotation::Text {
             at: draft.at,
             text: draft.buffer,
             color: self.color,
             size: self.text_size(),
         });
+        self.sync_layers();
+    }
+
+    /// Keep per-mark layer state in step with the annotation list. Call after
+    /// every mutation; it is cheap (the list is at most a few dozen marks).
+    fn sync_layers(&mut self) {
+        self.layers.sync(self.annotations.len());
     }
 
     /// Snapshot the annotations, then undo the last change.
     pub fn undo(&mut self) {
-        if let Some((previous, image)) = self.history.undo(&self.annotations, &self.image) {
+        if let Some((previous, layers, image)) =
+            self.history
+                .undo_layers(&self.annotations, &self.layers, &self.image)
+        {
             self.annotations = previous;
+            self.layers.restore(layers);
+            self.layers.sync(self.annotations.len());
             if let Some(img) = image {
                 self.image = img;
                 self.texture = None;
@@ -1022,8 +1182,13 @@ impl CaptureSession {
 
     /// Re-apply the change undone by [`CaptureSession::undo`].
     pub fn redo(&mut self) {
-        if let Some((next, image)) = self.history.redo(&self.annotations, &self.image) {
+        if let Some((next, layers, image)) =
+            self.history
+                .redo_layers(&self.annotations, &self.layers, &self.image)
+        {
             self.annotations = next;
+            self.layers.restore(layers);
+            self.layers.sync(self.annotations.len());
             if let Some(img) = image {
                 self.image = img;
                 self.texture = None;
@@ -1093,8 +1258,10 @@ impl CaptureSession {
         if (pressed(egui::Key::Backspace) || pressed(egui::Key::Delete))
             && !self.annotations.is_empty()
         {
-            self.history.record(&self.annotations, None);
+            self.history
+                .record_layers(&self.annotations, &self.layers, None);
             self.annotations.pop();
+            self.sync_layers();
         }
         // Ctrl+Z undoes; Ctrl+Y redoes. Ctrl+Shift+Z is honoured too, but note
         // that on systems where the input method binds Ctrl+Shift (the classic
@@ -1142,6 +1309,7 @@ impl CaptureSession {
             self.lasso = Some(vec![img]);
             self.selection = Some(ImgRect::from_points(img, img));
             self.annotations.clear();
+            self.layers.clear();
             self.history.clear();
             self.active = None;
             return;
@@ -1158,7 +1326,8 @@ impl CaptureSession {
                 if sel.contains(img) {
                     // Moving the selection translates every annotation, so the
                     // whole list is snapshotted once at drag start.
-                    self.history.record(&self.annotations, None);
+                    self.history
+                        .record_layers(&self.annotations, &self.layers, None);
                     self.drag = Some(DragMode::Move {
                         original: sel,
                         anchor: img,
@@ -1175,6 +1344,7 @@ impl CaptureSession {
         self.drag = Some(DragMode::NewSelection { anchor: img });
         self.selection = Some(ImgRect::from_points(img, img));
         self.annotations.clear();
+        self.layers.clear();
         self.lasso = None;
         // A fresh selection invalidates everything drawn before it.
         self.history.clear();
@@ -1218,8 +1388,10 @@ impl CaptureSession {
                 moved.y =
                     (original.y + delta.y).clamp(0.0, self.image.height() as f32 - original.h);
                 let step = img - last;
-                for annotation in &mut self.annotations {
-                    annotation.translate(step);
+                for (i, annotation) in self.annotations.iter_mut().enumerate() {
+                    if !self.layers.locked(i) {
+                        annotation.translate(step);
+                    }
                 }
                 if let Some(active) = &mut self.active {
                     active.translate(step);
@@ -1330,8 +1502,10 @@ impl CaptureSession {
             Some(DragMode::Draw { .. }) => {
                 if let Some(annotation) = self.active.take() {
                     if annotation_is_visible(&annotation) {
-                        self.history.record(&self.annotations, None);
+                        self.history
+                            .record_layers(&self.annotations, &self.layers, None);
                         self.annotations.push(annotation);
+                        self.sync_layers();
                     }
                 }
             }
@@ -1705,8 +1879,10 @@ impl CaptureSession {
                             if ui::icon_button(ui, &p, Icon::Trash, false, t.ov_clear).clicked()
                                 && !self.annotations.is_empty()
                             {
-                                self.history.record(&self.annotations, None);
+                                self.history
+                                    .record_layers(&self.annotations, &self.layers, None);
                                 self.annotations.clear();
+                                self.layers.clear();
                             }
 
                             vertical_separator(ui, &p);
@@ -1722,6 +1898,18 @@ impl CaptureSession {
                             .clicked()
                             {
                                 self.filter_panel_open = !self.filter_panel_open;
+                            }
+                            // Toggle the annotation-layer panel.
+                            if ui::icon_button(
+                                ui,
+                                &p,
+                                Icon::Layers,
+                                self.layers_open,
+                                t.layers_title,
+                            )
+                            .clicked()
+                            {
+                                self.layers_open = !self.layers_open;
                             }
                         });
 
@@ -1949,7 +2137,8 @@ impl CaptureSession {
             };
         }
 
-        let mut image = annotate::rasterize(&self.image, crop, &self.annotations);
+        let mut image =
+            annotate::rasterize_layers(&self.image, crop, &self.annotations, &self.layers);
         // Freeform selection: everything outside the polygon becomes
         // transparent, annotations included.
         if let Some(pts) = &self.lasso {
