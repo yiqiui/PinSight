@@ -10,6 +10,33 @@ use std::sync::Arc;
 
 use image::RgbaImage;
 
+/// Per-thread flag: set while a native pin's message handler is inside a
+/// *modal* UI operation (the Windows right-click `TrackPopupMenu`). Windows
+/// pumps messages on the calling thread while a modal menu is open, so a
+/// re-entrant `WM_PAINT` could otherwise hand out a second `&mut PinCtx` to
+/// the same object — undefined behaviour. Any re-entrant message during that
+/// window must see "no context" instead.
+///
+/// This lives at module scope (not inside the Windows-only `imp`) so the
+/// guard's behaviour — and the `ctx_from()` re-entrancy contract it backs —
+/// can be unit-tested on every platform the CI runs, not just Windows.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(super) mod modal_guard {
+    use std::cell::Cell;
+    thread_local! {
+        static ACTIVE: Cell<bool> = const { Cell::new(false) };
+    }
+    pub fn enter() {
+        ACTIVE.with(|v| v.set(true));
+    }
+    pub fn leave() {
+        ACTIVE.with(|v| v.set(false));
+    }
+    pub fn is_active() -> bool {
+        ACTIVE.with(|v| v.get())
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PinEvent {
     /// The user asked to copy the pin's text (a configured mouse gesture).
@@ -71,7 +98,7 @@ mod imp {
     };
     use windows::core::{HSTRING, PCWSTR};
 
-    use super::PinEvent;
+    use super::{PinEvent, modal_guard};
 
     const CLASS_NAME: &str = "PinSightNativePin";
     const WM_TOGGLE_PASS: u32 = WM_APP + 1;
@@ -626,29 +653,6 @@ mod imp {
             }
         }
         ctx.bgra = out;
-    }
-
-    /// Per-thread flag: set while a message handler is inside a *modal* UI
-    /// operation (the right-click `TrackPopupMenu`). Windows pumps messages
-    /// on the calling thread while a modal menu is open, so a re-entrant
-    /// `WM_PAINT` could otherwise hand out a second `&mut PinCtx` to the same
-    /// object — undefined behaviour. Any re-entrant message during that window
-    /// must see "no context" instead.
-    #[cfg(windows)]
-    pub(super) mod modal_guard {
-        use std::cell::Cell;
-        thread_local! {
-            static ACTIVE: Cell<bool> = const { Cell::new(false) };
-        }
-        pub fn enter() {
-            ACTIVE.with(|v| v.set(true));
-        }
-        pub fn leave() {
-            ACTIVE.with(|v| v.set(false));
-        }
-        pub fn is_active() -> bool {
-            ACTIVE.with(|v| v.get())
-        }
     }
 
     unsafe fn ctx_from(hwnd: HWND) -> Option<&'static mut PinCtx> {
@@ -1603,10 +1607,9 @@ impl Pin {
     }
 }
 
-#[cfg(all(test, windows))]
-mod snap_tests {
-    use super::imp::modal_guard;
-    use super::imp::snap_to_bounds;
+#[cfg(test)]
+mod modal_guard_tests {
+    use super::modal_guard;
 
     #[test]
     fn modal_guard_blocks_reentrant_context_access() {
@@ -1622,6 +1625,11 @@ mod snap_tests {
             "the guard must always be released"
         );
     }
+}
+
+#[cfg(all(test, windows))]
+mod snap_tests {
+    use super::imp::snap_to_bounds;
 
     #[test]
     fn snaps_when_close_to_edges() {

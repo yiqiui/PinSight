@@ -668,6 +668,17 @@ pub struct UiPrefs {
     /// style depth. Off by default so the classic flat look stays available.
     #[serde(default)]
     pub liquid_glass: bool,
+    /// Draw a custom, theme-matching title bar instead of the OS chrome. The
+    /// native Windows caption is the one piece that still looks "from last
+    /// century" next to the rest of the UI; the custom bar uses the same
+    /// palette and the app's own icon. On by default; can be turned off for
+    /// the platform-native window frame.
+    ///
+    /// No field-level `#[serde(default)]`: that would yield `false` for an
+    /// existing config that predates this key, silently keeping the old OS
+    /// caption. The struct-level `#[serde(default)]` uses `UiPrefs::default()`
+    /// so a missing key correctly opts into the new bar.
+    pub custom_titlebar: bool,
     /// Inner size of the main window from the last session, in logical points.
     ///
     /// Every desktop app whose window is the primary surface remembers how big
@@ -686,6 +697,7 @@ impl Default for UiPrefs {
             onboarding_done: false,
             home_layout_v2: true,
             liquid_glass: false,
+            custom_titlebar: true,
             window_size: None,
         }
     }
@@ -1850,6 +1862,7 @@ mod tests {
         // home layout on and the onboarding card visible.
         assert!(cfg.ui_prefs.home_layout_v2);
         assert!(!cfg.ui_prefs.onboarding_done);
+        assert!(cfg.ui_prefs.custom_titlebar);
         // The AI + MCP block ships too, so a copy-paste config documents it.
         assert!(!cfg.ai.enabled);
         assert_eq!(cfg.ai.base_url, "https://api.openai.com/v1");
@@ -2054,6 +2067,10 @@ mod tests {
         assert_eq!(cfg.image_quality, 80);
         assert!(cfg.ui_prefs.home_layout_v2);
         assert!(!cfg.ui_prefs.onboarding_done);
+        assert!(
+            cfg.ui_prefs.custom_titlebar,
+            "older configs get the new bar"
+        );
         // A config written before the window size was remembered has no such
         // key: it must load with "use the default size", not fail.
         assert_eq!(cfg.ui_prefs.window_size, None);
@@ -2064,6 +2081,10 @@ mod tests {
         let cfg: Config = serde_json::from_str(older).unwrap();
         assert!(cfg.ui_prefs.onboarding_done, "the flags still load");
         assert_eq!(cfg.ui_prefs.window_size, None);
+        // An existing `ui_prefs` block predates `custom_titlebar`. It must opt
+        // into the new bar from the struct default, not fall back to bool's
+        // false via a field-level serde default.
+        assert!(cfg.ui_prefs.custom_titlebar);
     }
 
     #[test]

@@ -276,6 +276,7 @@
     "onboarding_done": false,
     "home_layout_v2": true,
     "window_size": null,
-    "liquid_glass": false
+    "liquid_glass": false,
+    "custom_titlebar": true
   }
 }
