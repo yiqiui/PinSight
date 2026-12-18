@@ -1448,6 +1448,9 @@ pub struct Pin {
     pub height: u32,
     pub zoom: f32,
     pub passthrough: bool,
+    /// Logical visibility, mirrored from `set_visible`. Used by headless
+    /// capture to hide only pins that were actually on screen.
+    visible: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// Which group this pin belongs to (see `config::PinGroup`).
     pub group: u32,
     /// Attached audio note (a voice pin). `None` for ordinary image pins.
@@ -1509,6 +1512,7 @@ impl Pin {
                 height,
                 zoom: 1.0,
                 passthrough: false,
+                visible: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
                 group,
                 audio_path: audio,
                 native,
@@ -1549,6 +1553,7 @@ impl Pin {
                 height,
                 zoom: 1.0,
                 passthrough: false,
+                visible: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
                 group,
                 audio_path: audio,
                 vp,
@@ -1589,8 +1594,15 @@ impl Pin {
         self.vp.set_position(x, y);
     }
 
+    /// Whether the pin is currently on screen (logical state).
+    pub fn is_visible(&self) -> bool {
+        self.visible.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// Show or hide the pin window.
     pub fn set_visible(&mut self, visible: bool) {
+        self.visible
+            .store(visible, std::sync::atomic::Ordering::Relaxed);
         #[cfg(windows)]
         imp::set_visible(self.native.hwnd, visible);
         #[cfg(not(windows))]
@@ -1678,5 +1690,27 @@ mod snap_tests {
             snap_to_bounds(-100, 100, 200, 100, -1920, 0, 0, 1040),
             (-200, 100)
         );
+    }
+}
+
+/// Pure helper: which currently-visible pins must be hidden for a clean
+/// headless capture, recorded as (id, previous_visible) so they can be
+/// restored afterwards. Invisible pins are left alone.
+pub fn capture_hidden_snapshot(pins: &[(u64, bool)]) -> Vec<(u64, bool)> {
+    pins.iter()
+        .filter(|(_, visible)| *visible)
+        .copied()
+        .collect()
+}
+
+#[cfg(test)]
+mod capture_visibility_tests {
+    use super::capture_hidden_snapshot;
+
+    #[test]
+    fn hides_only_visible_pins_and_records_previous_state() {
+        let pins = [(1, true), (2, false), (3, true)];
+        assert_eq!(capture_hidden_snapshot(&pins), vec![(1, true), (3, true)]);
+        assert!(capture_hidden_snapshot(&[(9, false)]).is_empty());
     }
 }

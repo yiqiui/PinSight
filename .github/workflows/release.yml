@@ -253,6 +253,42 @@ jobs:
           & $iscc @isccArgs
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed" }
 
+      # Linux native packages: .deb (apt install) and AppImage (no install).
+      # Built on both x86_64 and arm64 so all four Linux targets are covered.
+      - name: Build Linux packages
+        if: ${{ startsWith(matrix.platform, 'linux-') }}
+        shell: bash
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          version="$VERSION"
+          stage="dist/pinsight-${{ matrix.platform }}"
+          case "${{ matrix.platform }}" in
+            linux-x86_64) debarch=amd64 ;;
+            linux-arm64)  debarch=arm64 ;;
+            *) echo "unexpected Linux platform"; exit 1 ;;
+          esac
+          bash packaging/linux/make_deb.sh "$stage" "$version" "$debarch" \
+            "dist/PinSight-${version}-${{ matrix.platform }}.deb"
+          # appimagetool ships an x86_64 binary; run it through qemu on arm64.
+          curl -fsSL -o /tmp/appimagetool.AppImage \
+            https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x /tmp/appimagetool.AppImage
+          if [ "$debarch" = "arm64" ]; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq qemu-user
+          fi
+          # appimagetool needs FUSE; extract once and run the plain binary.
+          (cd /tmp && ./appimagetool.AppImage --appimage-extract >/dev/null)
+          tool="/tmp/squashfs-root/AppRun"
+          runner=""
+          if [ "$debarch" = "arm64" ]; then
+            runner="qemu-x86_64"
+          fi
+          APPIMAGE_TOOL_RUNNER="$runner" bash packaging/linux/make_appimage.sh \
+            "$stage" "$version" "$debarch" \
+            "dist/PinSight-${version}-${{ matrix.platform }}.AppImage" "$tool"
+
       # Windows produces a zip (+ installer), macOS/Linux a tar.gz — accept any
       # so `if-no-files-found: error` only trips when a build produced nothing.
       - name: Upload artefact
@@ -263,6 +299,8 @@ jobs:
             dist/*.zip
             dist/*.tar.gz
             dist/*-setup.exe
+            dist/*.deb
+            dist/*.AppImage
           if-no-files-found: error
           overwrite: true
 
