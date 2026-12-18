@@ -18,6 +18,15 @@ All notable changes to PinSight are documented here. The format follows
 - **Settings tabs wrapped/clipped at 16 pt.** The 9-tab strip now scales its
   font to fit the column instead of breaking labels onto two lines; the liquid
   glass hint moved to its own caption row so it no longer overlaps the switch.
+- **Switching settings tabs showed clipped / half-cut text at the top.** All
+  nine tabs shared one scroll position, so scrolling down in one tab left the
+  next tab opened halfway down with its card title cut off. Each tab now owns
+  its scroll area (and each page its own), so a newly opened tab starts at the
+  top and nothing is clipped.
+- **GIF page showed "GIF file" twice.** The card heading and the path row both
+  carried the same label; the redundant row label is gone. The gallery search
+  box and the appearance hint now share one width calculation, so they no
+  longer overlap the labels beside them in a narrow window.
 
 
 ### Security

@@ -1561,6 +1561,13 @@ pub fn field_row(ui: &mut Ui, palette: &Palette, label: &str, add: impl FnOnce(&
 /// when they mix switches, sliders and combo boxes.
 pub const ROW_HEIGHT: f32 = 34.0;
 
+/// Width of the label column in a settings row. Exposed so full-width caption
+/// rows (e.g. the liquid-glass hint) can line up with the controls above them
+/// instead of hard-coding an offset that drifts when the panel is resized.
+pub fn field_label_width(full: f32) -> f32 {
+    (full * 0.42).clamp(110.0, 300.0)
+}
+
 pub fn field_row_h(
     ui: &mut Ui,
     palette: &Palette,
@@ -1569,7 +1576,7 @@ pub fn field_row_h(
     add: impl FnOnce(&mut Ui),
 ) {
     let full = ui.available_width();
-    let label_w = (full * 0.42).clamp(110.0, 300.0);
+    let label_w = field_label_width(full);
     ui.horizontal(|ui| {
         let (rect, _) = ui.allocate_exact_size(Vec2::new(label_w, height), Sense::hover());
         let mut job = egui::text::LayoutJob::simple(
@@ -2560,6 +2567,16 @@ mod tests {
             Some(Action::Ai),
             "a disabled AI pill routes to its settings instead of swallowing the click"
         );
+    }
+
+    #[test]
+    fn field_label_width_is_clamped_for_caption_alignment() {
+        // The liquid-glass caption must use the exact same column width as a
+        // settings row, otherwise it drifts into the control at narrow widths
+        // and leaves a dead gap at wide ones.
+        assert_eq!(super::field_label_width(200.0), 110.0); // floor
+        assert!((super::field_label_width(600.0) - 252.0).abs() < 0.01); // 42%
+        assert_eq!(super::field_label_width(2000.0), 300.0); // ceiling
     }
 
     #[test]

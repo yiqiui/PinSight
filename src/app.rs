@@ -3357,6 +3357,7 @@ impl PinSightApp {
         // `egui::Heading` followed by default-styled widgets, which read as a
         // developer form dropped into a finished app.
         egui::ScrollArea::vertical()
+            .id_salt("pinsight-gif-scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 let mut run = false;
@@ -3368,8 +3369,11 @@ impl PinSightApp {
                         ui.add_space(8.0);
 
                         // The path box sits next to the Choose button, in the
-                        // order you read it: "which file" → pick it.
-                        ui::field_row_h(ui, p, ui::ROW_HEIGHT, t.gif_input, |ui| {
+                        // order you read it: "which file" → pick it. The card
+                        // heading above already says "GIF file"; repeating it
+                        // as the row label made the two lines read as a copy
+                        // / paste artefact, so this row carries only controls.
+                        ui::field_row_h(ui, p, ui::ROW_HEIGHT, "", |ui| {
                             if ui::button(ui, p, t.gif_choose).clicked() {
                                 if let Some(path) = rfd::FileDialog::new()
                                     .add_filter("GIF", &["gif"])
@@ -5391,10 +5395,15 @@ impl PinSightApp {
         let focus_search = std::mem::take(&mut self.focus_history_search);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(8.0, 0.0);
+            // A fixed 300 px box pushed the hint past the panel edge in a
+            // narrow window, where it overlapped the box. Cap the box at the
+            // room actually left after reserving a column for the hint.
+            let hint_w = ui.available_width() * 0.4;
+            let box_w = (ui.available_width() - hint_w - 8.0).clamp(140.0, 300.0);
             let box_response = ui.add(
                 egui::TextEdit::singleline(&mut self.history_search.query)
                     .hint_text(t.hist_search)
-                    .desired_width(300.0),
+                    .desired_width(box_w),
             );
             if focus_search {
                 box_response.request_focus();
@@ -5606,6 +5615,7 @@ impl PinSightApp {
         };
 
         egui::ScrollArea::vertical()
+            .id_salt("pinsight-history-scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 for (bucket, items) in &buckets {
@@ -6353,6 +6363,7 @@ impl PinSightApp {
         }
 
         egui::ScrollArea::vertical()
+            .id_salt("pinsight-capture-scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 let hk = self.config.hotkeys.clone();
@@ -6790,6 +6801,7 @@ impl PinSightApp {
         let mut action: Option<(u64, PinAction)> = None;
 
         egui::ScrollArea::vertical()
+            .id_salt("pinsight-pins-scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 for chunk in rows.chunks(2) {
@@ -7034,7 +7046,16 @@ impl PinSightApp {
         }
         ui.add_space(14.0);
 
+        // Each settings tab scrolls on its own offset. Without a per-tab id the
+        // ScrollArea is shared, so scrolling down in a long tab (e.g. AI) and
+        // then switching to Updates opens the new tab scrolled down too — its
+        // section header is cut off and the first rows look like clipped,
+        // mis-indented text. A tab-bound salt gives every tab its own offset:
+        // a tab opened for the first time starts at the top, and returning to
+        // one you already read keeps *its* position instead of inheriting an
+        // unrelated tab's scroll.
         egui::ScrollArea::vertical()
+            .id_salt(("pinsight-settings-scroll", self.settings_tab))
             .auto_shrink([false, false])
             .show(ui, |ui| match self.settings_tab {
                 SettingsTab::General => self.general_tab(ui, p),
@@ -7084,7 +7105,7 @@ impl PinSightApp {
             // The hint is a full-width caption, not part of the control column:
             // at large font sizes it used to overlap the row label and toggle.
             ui.horizontal(|ui| {
-                ui.add_space((ui.available_width() * 0.42).clamp(110.0, 300.0) + 8.0);
+                ui.add_space(ui::field_label_width(ui.available_width()) + 8.0);
                 ui.label(
                     egui::RichText::new(t.liquid_glass_hint)
                         .size(ui::scaled(ui, 11.0))
@@ -7313,6 +7334,7 @@ impl PinSightApp {
         let t = self.tr.tr;
         ui::card(ui, p, |ui| {
             ui::section_header(ui, p, Icon::Folder, t.sec_output);
+            ui.add_space(8.0);
             ui::field_row(ui, p, t.output_dir, |ui| {
                 // Measure before adding anything: this row lays out
                 // right-to-left, so by the time the buttons are in the
