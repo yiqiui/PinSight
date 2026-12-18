@@ -35,14 +35,20 @@
 <br />
 
 <div align="center">
-  <img src="docs/images/demo.gif" width="640" alt="PinSight demo: capture, annotate, pin, long capture, colour picker" />
+  <img src="docs/images/main.png" width="760" alt="PinSight — capture workspace" />
+  <img src="docs/images/settings.png" width="760" alt="PinSight — settings" />
 </div>
+
+<details>
+<summary>Short demo (GIF)</summary>
 
 <br />
 
 <div align="center">
-  <img src="docs/images/main.png" width="720" alt="PinSight main window" />
+  <img src="docs/images/demo.gif" width="640" alt="PinSight demo" />
 </div>
+
+</details>
 
 > **Status: v0.1.4 / usable.** Capture, annotation (shapes / text / numbered steps / undo-redo / mosaic / highlight / measure ruler / freeform lasso), control-level capture, pin-to-screen, long capture (vertical + horizontal), GIF/MP4 recording, offline OCR, GIF editing (trim / crop / add text / convert to MP4), image upload, voice notes (record + double-click to play), MCP (11 tools), tray menu on all three platforms, custom background and in-app hotkey recording all work. Long capture is still sensitive to sticky headers and animations.
 > The UI ships dark/light themes, 6 accent colours, 7 languages and font switching; the settings window has multiple tabs and remembers where you left off. Pins survive a restart and snap to screen edges.
@@ -59,7 +65,7 @@ Snipaste and PixPin proved that "screenshot + pin" is a high-frequency desktop w
 - **Built for daily long-term use**: theme, accent, font size, UI language and fonts are all switchable; every widget and icon is hand-drawn vectors that never blur when scaled.
 - **AI friendly**: a built-in MCP stdio server lets clients such as Claude Desktop, Cursor or Continue call capture, pin, long-capture and recording tools directly.
 - **Engineering transparency**: module boundaries, threading model, coordinate spaces and failure modes are documented in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
-- **The logo**: a paper-cut **praying mantis** framed by a dashed **screenshot selection** — corner viewfinder brackets and a compound-eye gaze, cut from deep green paper on an off-white plate (the mantis's eyes are the "sight" in PinSight). Tray sizes use a solid silhouette; the AI action glyph reuses the same compound eyes with a four-point star. Tray sizes use a solid silhouette variant; the whole set is exported by [`scripts/make_pinsight_icon.py`](scripts/make_pinsight_icon.py).
+- **The logo**: a bold **viewfinder** — four rounded capture brackets wrapped around a lens ring — the universal sign for "screenshot". Set in warm terracotta on cream, it is flat, geometric and legible down to a 16 px tray icon. The single glyph keeps the whole family (app, tray, taskbar) visually consistent; everything is drawn procedurally by [`scripts/make_pinsight_icon.py`](scripts/make_pinsight_icon.py).
 
 PinSight is still iterating quickly: edge cases of scrolling long capture (fixed headers, sticky elements, animations) may lag behind Snipaste, and the pin backends on macOS / Linux are still being polished. The core features (capture, annotate, pin, long capture, record, OCR, GIF editing, upload, MCP) are usable daily on Windows.
 
@@ -632,7 +638,7 @@ PinSight/
 │       ├── ci.yml                # Windows fmt / clippy / test / build
 │       └── release.yml           # push main: Windows/macOS/Linux (x64 + ARM64), version-driven publish
 ├── assets/
-│   ├── icon.png                  # app icon (viewfinder + pin)
+│   ├── icon.png                  # app icon (viewfinder + lens, Claude-warm palette)
 │   ├── icon.ico                  # Windows icon
 │   └── tray.ico                  # tray icon (multi-resolution)
 ├── docs/
