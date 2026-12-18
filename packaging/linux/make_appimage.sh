@@ -8,6 +8,11 @@ trap 'rm -rf "$appdir"' EXIT
 install -d "$appdir/usr/bin" "$appdir/usr/share/icons/hicolor/256x256/apps"
 install -m 0755 "$stage/pinsight" "$appdir/usr/bin/pinsight"
 install -m 0644 "$stage/assets/icon.png" "$appdir/usr/share/icons/hicolor/256x256/apps/pinsight.png"
+# appimagetool resolves the desktop file's `Icon=pinsight` against the AppDir
+# ROOT, not the hicolor tree — without a root-level pinsight.png it aborts with
+# "pinsight{.png,.svg,.xpm} defined in desktop file but not found". Keep both:
+# root for the tool, hicolor for desktop integration.
+install -m 0644 "$stage/assets/icon.png" "$appdir/pinsight.png"
 cat > "$appdir/pinsight.desktop" <<'DESK'
 [Desktop Entry]
 Type=Application

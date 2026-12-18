@@ -345,7 +345,6 @@ strings! {
     record_duration { en: "Recording {secs}s · {frames} frames", zh: "已录 {secs} 秒 · {frames} 帧", tw: "已錄 {secs} 秒 · {frames} 幀", ja: "録画 {secs} 秒 · {frames} フレーム", ko: "{secs}초 녹화 · {frames}프레임", fr: "Enregistrement {secs} s · {frames} images", de: "Aufnahme {secs} s · {frames} Bilder" }
     long_running { en: "Scroll capture in progress", zh: "正在生成长截图", tw: "正在產生長截圖", ja: "スクロール撮影中", ko: "스크롤 캡처 진행 중", fr: "Capture défilante en cours", de: "Scroll-Aufnahme läuft" }
     long_esc_hint { en: "Press Esc or click to finish", zh: "按 Esc 或点击鼠标结束", tw: "按 Esc 或點擊滑鼠結束", ja: "Esc またはクリックで完了", ko: "Esc 또는 클릭으로 완료", fr: "Appuyez sur Échap ou cliquez pour terminer", de: "Esc drücken oder klicken zum Beenden" }
-    tall { en: "tall", zh: "高", tw: "高", ja: "高さ", ko: "높이", fr: "hauteur", de: "Höhe" }
 
     // ---- pins page --------------------------------------------------------
     pins_title { en: "Pins", zh: "贴图", tw: "貼圖", ja: "ピン", ko: "핀", fr: "Épingles", de: "Angeheftet" }
@@ -418,7 +417,6 @@ strings! {
     tray_repeat_pin { en: "Pin to screen", zh: "贴到屏幕", tw: "貼到螢幕", ja: "画面にピン留め", ko: "화면에 고정", fr: "Épingler", de: "Anheften" }
     version { en: "Version", zh: "版本", tw: "版本", ja: "バージョン", ko: "버전", fr: "Version", de: "Version" }
     mcp_status { en: "MCP server", zh: "MCP 服务", tw: "MCP 服務", ja: "MCP サーバー", ko: "MCP 서버", fr: "Serveur MCP", de: "MCP-Server" }
-    mcp_desc_on { en: "Listening on stdio — AI clients can drive PinSight.", zh: "正在 stdio 上监听，AI 客户端可调用 PinSight。", tw: "正在 stdio 上監聽，AI 用戶端可呼叫 PinSight。", ja: "stdio で待機中。AI クライアントから操作できます。", ko: "stdio에서 대기 중. AI 클라이언트가 PinSight를 제어할 수 있습니다.", fr: "En écoute sur stdio — les clients IA peuvent piloter PinSight.", de: "Lauscht auf stdio — KI-Clients können PinSight steuern." }
     mcp_desc_off { en: "Disabled. Run `pinsight --mcp` for a headless stdio server, or turn the switch on.", zh: "未启用。可运行 `pinsight --mcp`（无窗口的 stdio 服务），或在设置里打开开关。", tw: "未啟用。可執行 `pinsight --mcp`（無視窗的 stdio 服務），或在設定裡打開開關。", ja: "無効です。`pinsight --mcp`（ウィンドウなしの stdio サーバー）を実行するか、設定でスイッチを入れてください。", ko: "꺼져 있습니다. `pinsight --mcp`(창 없는 stdio 서버)를 실행하거나 설정에서 스위치를 켜세요.", fr: "Désactivé. Lancez `pinsight --mcp` (serveur stdio sans fenêtre) ou activez l'interrupteur dans les réglages.", de: "Deaktiviert. `pinsight --mcp` (stdio-Server ohne Fenster) starten oder den Schalter in den Einstellungen aktivieren." }
     displays { en: "Displays", zh: "显示器", tw: "螢幕", ja: "ディスプレイ", ko: "모니터", fr: "Écrans", de: "Bildschirme" }
     record_format { en: "Recording", zh: "录制格式", tw: "錄影格式", ja: "録画形式", ko: "녹화 형식", fr: "Enregistrement", de: "Aufzeichnung" }
@@ -1114,7 +1112,6 @@ strings! {
     ai_testing { en: "Testing…", zh: "测试中…", tw: "測試中…", ja: "テスト中…", ko: "테스트 중…", fr: "Test en cours…", de: "Teste…" }
     ai_test_ok { en: "Connection OK — the model answered.", zh: "连接正常，模型已响应。", tw: "連線正常，模型已回應。", ja: "接続 OK — モデルが応答しました。", ko: "연결 정상 — 모델이 응답했습니다.", fr: "Connexion OK — le modèle a répondu.", de: "Verbindung OK — das Modell hat geantwortet." }
     mcp_stdio_enabled { en: "Start the stdio server with the GUI", zh: "随界面启动 stdio 服务", tw: "隨介面啟動 stdio 服務", ja: "GUI と同時に stdio サーバーを開始", ko: "GUI와 함께 stdio 서버 시작", fr: "Démarrer le serveur stdio avec l'interface", de: "stdio-Server mit der Oberfläche starten" }
-    mcp_stdio_restart { en: "Still listening until PinSight restarts — the stdio thread is blocked on its client.", zh: "重启 PinSight 后才会停止监听（stdio 线程正阻塞在客户端一侧）。", tw: "重啟 PinSight 後才會停止監聽（stdio 執行緒正阻塞在用戶端一側）。", ja: "PinSight を再起動するまで待機が続きます（stdio スレッドがクライアント側でブロック中）。", ko: "PinSight를 다시 시작할 때까지 계속 대기합니다(stdio 스레드가 클라이언트에서 블록 중).", fr: "Écoute encore jusqu'au redémarrage de PinSight — le thread stdio est bloqué côté client.", de: "Lauscht bis zum Neustart von PinSight weiter — der stdio-Thread wartet auf den Client." }
     mcp_stdio_hint { en: "PinSight then also listens on stdio, so an AI client that launches it can call the tools without a flag.", zh: "开启后 PinSight 同时监听 stdio，AI 客户端启动它即可直接调用工具，无需加参数。", tw: "開啟後 PinSight 同時監聽 stdio，AI 用戶端啟動它即可直接呼叫工具，無需加參數。", ja: "オンにすると stdio でも待ち受け、AI クライアントは引数なしでツールを呼べます。", ko: "켜면 stdio에서도 대기하므로 AI 클라이언트가 인자 없이 도구를 호출할 수 있습니다.", fr: "PinSight écoute alors aussi sur stdio : un client IA peut appeler les outils sans argument.", de: "PinSight lauscht dann auch auf stdio — KI-Clients können die Werkzeuge ohne Argument aufrufen." }
     mcp_http_enabled { en: "Serve over HTTP on 127.0.0.1", zh: "在本机 127.0.0.1 提供 HTTP 接口", tw: "在本機 127.0.0.1 提供 HTTP 介面", ja: "127.0.0.1 で HTTP として提供", ko: "127.0.0.1에서 HTTP로 제공", fr: "Servir en HTTP sur 127.0.0.1", de: "Über HTTP auf 127.0.0.1 anbieten" }
     mcp_http_port { en: "HTTP port", zh: "HTTP 端口", tw: "HTTP 連接埠", ja: "HTTP ポート", ko: "HTTP 포트", fr: "Port HTTP", de: "HTTP-Port" }

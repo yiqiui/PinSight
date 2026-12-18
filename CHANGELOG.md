@@ -6,299 +6,53 @@ All notable changes to PinSight are documented here. The format follows
 
 ## [0.15.0] - 2026-12-18
 
-### Added
-- **Annotation layer management.** Each mark now has a layer with visibility, lock and stacking order. A new Layers panel in the annotation toolbar lists all marks (newest first) with show/hide, lock, move up/down and delete; hidden marks are excluded from copy/save output. Layer state survives undo/redo. Pure `LayerStack` logic is covered by unit tests.
-- **MCP screenshots no longer include your pinboard.** Headless MCP captures now temporarily hide visible pins and restore their exact visibility afterwards, so AI clients see only the screen content.
-- **Linux native installer packages.** The release workflow now builds `.deb` (amd64 + arm64) and AppImage (x86_64 + aarch64) alongside the existing archives, with `.desktop` launcher and icon.
-- **Layer/MCP regression tests**: new unit tests for layer bookkeeping and capture visibility snapshot.
-
-### Changed
-- **New app icon and visual identity.** Replaced the terracotta viewfinder with a calm warm-cream "capture lens" mark — charcoal viewfinder brackets, terracotta lens and a pin stem — in the Claude/GPT restrained style. Regenerated `icon.png`, `icon.ico`, `tray.ico` and the tray glyph; the same language is used in the demo page and README.
-- **READMEs rewritten concise** (985 → ~100 lines each): project intro, one screenshot, short demo, feature table, a competitor comparison chart (install size / idle RAM / CPU / feature coverage / open source), honest limitations and dev commands. Routine configuration detail removed.
-- **Demo GIF regenerated** from a fresh live build (v0.15.0, new icon, four real pages).
-- **Version bumped to 0.15.0** across `Cargo.toml`, `Cargo.lock`, both README badges, Inno Setup and MCP health output.
-
-### Fixed
-- Font subsets regenerated so the new localised layer strings render in all seven languages.
-
-## [Unreleased]
+> **EN:** v0.15.0 is the UI-and-capability release: a calm new icon and a custom title bar, annotation layer management, three AI wire protocols (Claude / Gemini / OpenAI-compatible), headless MCP + Docker, native Linux packages, and a long tail of polish, security and sync fixes. Everything listed below shipped in this build.
+>
+> **中文:** v0.15.0 是界面与能力的大版本：全新图标与自绘标题栏、标注图层管理、三种 AI 协议（Claude / Gemini / OpenAI 兼容）、无头 MCP + Docker、Linux 原生安装包，以及大量细节、安全与同步修复。以下改动均已包含在此版本中。
 
 ### Added
-- **Custom title bar.** The main window now draws a calm, theme-matching title
-  bar (flat app mark, drag-to-move, double-click fullscreen, minimize/fullscreen/
-  close, resize grips) in place of the OS caption — the one piece that still
-  looked "from last century" next to the rest of the UI. On by default; toggle
-  in Settings → Appearance ("Custom title bar") to restore the native frame.
-- **Start fullscreen.** Settings → Appearance → "Start fullscreen" opens the
-  main window without the desktop frame; the title bar exits fullscreen.
-- **Two P0 regressions locked down in CI.** The `&'static mut PinCtx` modal
-  re-entrancy guard test now runs on every platform instead of Windows-only;
-  a new MCP HTTP test asserts CORS preflight never emits `Access-Control-*`
-  headers (the bearer/Host guards were already in place from the earlier
-  security pass).
-- **Home is a workbench now.** A "Recent captures" strip shows up to three
-  latest shots above the tool grid; clicking one opens the annotator. The
-  first-run guide moved below the primary action so it never hides the hero.
-- **AI is explained before it is configured.** The AI settings tab opens with
-  a one-line purpose ("screenshot → copyable answer + 3 next steps, nothing is
-  clicked for you"), privacy and cost notes, three one-click example prompts,
-  and a "connect in 1 minute" setup card with a local-model shortcut.
-- **Two-section settings navigation.** Common tasks (incl. AI, moved up from
-  position eight) and System tasks are grouped like macOS/iOS grouped lists.
-- **More menu on the result Action Bar.** Edit and Open folder moved behind a
-  single More pill; Open folder disables itself until the capture is saved.
-- **Status band on the home page.** Only anomalies show (MCP off, AI not
-  connected, upload off), each one click from the settings that fix it; the
-  MCP pill is now a clickable shortcut too.
+- **Annotation layer management / 标注图层管理**: Each mark now has a layer with visibility, lock and stacking order. A new Layers panel lists all marks (newest first) with show/hide, lock, move up/down and delete; hidden marks are excluded from copy/save output, and layer state survives undo/redo. Pure `LayerStack` logic is covered by unit tests. / 每个标注现在都有图层（可见性、锁定、层级顺序）。新的图层面板按时间倒序列出所有标注，支持显示/隐藏、锁定、上下移动与删除；隐藏标注不进入复制/保存，图层状态可撤销/重做，并有纯逻辑单测覆盖。
+- **Three AI wire protocols / 三种 AI 协议**: Claude, Gemini and everything OpenAI-compatible. The vision client dispatches on provider — `openai` (OpenAI, DeepSeek, Grok, OpenRouter, Qwen-VL, GLM-4V, Kimi, SiliconFlow, Ollama/LM Studio), `anthropic` (`POST {base}/messages`), `google` (`generateContent`) — each with its own request/response parser. The provider dropdown, a separate protocol row, `pinsight ai --provider` and the MCP `ai_analyze` `provider`/`model` arguments all drive it; tests pin each protocol's wire shape. / 新增 Claude、Gemini 与所有 OpenAI 兼容协议。视觉客户端按 provider 分发：openai（OpenAI、DeepSeek、Grok、OpenRouter、Qwen-VL、GLM-4V、Kimi、SiliconFlow、Ollama/LM Studio）、anthropic（`POST {base}/messages`）、google（`generateContent`），各有独立请求与响应解析。设置页 provider 下拉、独立协议行、CLI 与 MCP 参数均可指定；测试锁定每种协议的报文格式。
+- **AI answer panel improvements / AI 回答面板增强**: The panel now names the model that answered, echoes the instruction, and accepts a follow-up question on the same crop without closing (Enter submits while the field is focused). / 面板显示实际回答的模型名、回显提问指令，并支持在同一截图上追问而不关闭（输入框聚焦时回车提交）。
+- **Global hotkey `Ctrl+Shift+I` / 全局热键**: Ask the model about the last capture without opening the window first; unconfigured it explains why and opens Settings → AI. Also in the tray menu. / 无需先打开窗口即可让模型解读最近一次截图；未配置时说明原因并打开设置→AI，同时加入托盘菜单。
+- **Headless MCP + Docker image / 无头 MCP 与 Docker 镜像**: `pinsight --mcp` now runs the stdio server headless (no window/event loop); `--mcp --with-gui` keeps the old behaviour. A Docker image ships `mcp-http` + Tesseract (英/中/日) for `ocr_image`, `ai_analyze` and `long_screenshot`; UI-backed tools fail fast with a "needs the window" message. / `pinsight --mcp` 现在无头运行 stdio 服务（无窗口、无事件循环），`--mcp --with-gui` 保留旧行为。Docker 镜像提供 `mcp-http` + Tesseract（英/中/日），支持 OCR、AI 分析与长截图；依赖窗口的工具会立即提示"需要窗口"。
+- **Native Linux packages / Linux 原生安装包**: The release workflow now builds `.deb` (amd64 + arm64) and AppImage (x86_64 + aarch64) alongside the archives, with `.desktop` launcher and icon. / 发布工作流在压缩包之外新增 `.deb`（amd64 + arm64）与 AppImage（x86_64 + aarch64），含 `.desktop` 启动项与图标。
+- **Custom title bar + start fullscreen / 自绘标题栏与启动全屏**: A calm, theme-matching title bar (drag-move, double-click fullscreen, resize grips) replaces the OS caption, on by default and toggleable in Settings → Appearance; "Start fullscreen" opens without the desktop frame. / 与主题匹配的自绘标题栏（拖动、双击全屏、缩放手柄）取代系统标题栏，默认开启、可在设置→外观关闭；"启动全屏"可无边框启动。
+- **Gallery: clear all + arrow keys / 图库清空与方向键导航**: "Clear all" empties the gallery with a two-step confirm and moves files to trash with a 10-second Undo; arrow keys move the focus ring (column count follows window width) and Enter opens the capture. / "清空" 两步确认后将文件移入回收站并提供 10 秒撤销；方向键移动焦点框，回车打开截图。
+- **Home workbench / 首页工作台**: A "Recent captures" strip (up to three) above the tool grid, a status band that shows only anomalies (MCP off / AI not connected / upload off) each one click from the fix, and an AI tab that explains purpose/privacy/cost before configuration. / 工具网格上方新增"最近截图"条（最多三张）；状态条只显示异常（MCP 关闭 / AI 未连接 / 上传关闭）并可一键跳转修复；AI 页在配置前先说明用途、隐私与费用。
+- **Liquid-glass appearance / 液态玻璃外观**: Translucent surfaces, hairline highlights and softer transitions in the macOS/iOS visual language, on top of the 6 accents + dark/light. Off by default; old configs load unchanged. / 半透明表面、发丝高光与更柔和的过渡，叠加在原有 6 种强调色与明暗主题之上；默认关闭，旧配置加载不变。
+- **Process-level smoke test / 进程级冒烟测试**: `tools/smoke_test.py` runs the built binary and checks both MCP transports, the three AI protocols against a local mock, the CLI and the Docker healthcheck — no display or network needed, so both CI pipelines run it. / 该脚本运行构建产物，校验两种 MCP 传输、三种 AI 协议（本地 mock）、CLI 与 Docker 健康检查，无需显示服务与网络，两条 CI 流水线均执行。
+- **CNB-hosted CI + push-triggered sync / CNB CI 与提交触发同步**: `.cnb.yml` runs the same fmt/clippy/test/build checks on Linux amd64+arm64 for `main` pushes and PRs; sync is now push-triggered only (GitHub `notify-cnb` calls CNB `api_trigger_sync` at push time, no crontab), with secret-file and token errors failing loudly. / CNB 对 main 推送与 PR 运行同样的检查（amd64+arm64）；同步改为纯提交触发（GitHub push 时调用 CNB `api_trigger_sync`，无定时任务），密钥文件或令牌出错会明确失败。
+- **Versioning policy / 版本规则**: `docs/VERSIONING.md` defines the SemVer + Keep-a-Changelog bump rules and release checklist aligned with `release.yml`. / 新增 `docs/VERSIONING.md`，定义语义化版本与变更日志的升级规则及与 `release.yml` 对齐的发版清单。
 
 ### Changed
-- **Quieter home top area.** The duplicated "MCP off" pill was removed from
-  every page header, and the home capability strip is now a single line
-  instead of a tall card, so the primary capture action stays above the fold.
-- **One Action Bar definition for home and overlay.** Labels, icons and order
-  come from a single `ActionSpec` (Copy · Save · Pin to screen · OCR ·
-  Translate · Ask AI · Upload · More); "Pin clipboard image" vs "Pin to
-  screen" are no longer the same word.
-- **AI action renamed to "Ask AI".** The AI glyph is now a brand-native
-  "mantis compound eye + four-point star", matching the paper-cut mantis logo.
-- **Nav/page names aligned** ("History", "GIF"); gallery search says
-  "file names or text in images".
-- **Running-job card is result-oriented:** recording shows elapsed seconds +
-  an in-place Stop; long capture shows the Esc/click hint.
-
+- **New icon and visual identity / 全新图标与视觉标识**: Replaced the terracotta viewfinder with a warm-cream "capture lens" mark — charcoal brackets, terracotta lens, pin stem — regenerated across `icon.png`/`icon.ico`/`tray.ico`, the demo page and README; demo GIF regenerated from the live build. / 以暖白"取景镜头"取代陶土色取景框（炭黑取景括号、陶土镜头、图钉杆），同步重制图标、演示页与 README，并用实机构建重制演示 GIF。
+- **READMEs rewritten concise / README 重写精简**: Both READMEs trimmed from ~985 to ~100 lines — intro, one screenshot, short demo, feature table, competitor comparison (size / idle RAM / CPU / coverage / open source), honest limitations and dev commands. / 中英文 README 从约 985 行精简到约 100 行：简介、截图、演示、特性表、竞品对比（体积/空闲内存/CPU/功能覆盖/开源）、如实说明的限制与开发命令。
+- **One Action Bar definition / 统一操作栏定义**: Home and overlay share one `ActionSpec` (Copy → Save → Pin → OCR → Translate → Ask AI → Upload → More); AI action renamed to "Ask AI" with a brand-native glyph; dimmed pills now link to the settings tab that fixes them; running-job cards are result-oriented. / 首页与浮层共用一份 `ActionSpec`（复制→保存→贴图→OCR→翻译→Ask AI→上传→更多）；AI 动作改名 "Ask AI" 并使用品牌图标；灰掉的按钮点击直达可修复它的设置页；运行任务卡片改为结果导向。
+- **Settings and gallery polish / 设置页与图库细节**: Two-section settings navigation, nine evenly-spaced tabs that scale to fit, per-tab scroll areas (no clipped headers), "Copy config" caption, and a card-styled GIF editor. / 设置页改为两段式导航，九个标签均分宽度并自适应缩放，每个标签独立滚动区（不再裁切标题），"复制配置" 增加说明，GIF 编辑器改为统一卡片风格。
+- **MCP screenshots no longer include your pinboard / MCP 截图不再包含贴图**: Headless captures temporarily hide visible pins and restore their exact visibility afterwards, so AI clients see only screen content. / 无头截图会临时隐藏可见贴图并在之后精确恢复，AI 客户端只看到屏幕内容。
 
 ### Fixed
-- **Settings tabs were crammed into the left half of the strip.** Nine labels
-  now share the full rail width evenly (instead of leaving a dead gap on the
-  right), while still shrinking to fit at 16 pt.
-- **"Copy client command" repeated its own row label and looked squeezed.** The
-  button now reads "Copy config" and a short caption explains what is copied
-  and where to paste it.
-- **The MCP switch could stay "on" after being turned off.** The header pill
-  and About status now follow the config toggle as the single source of truth;
-  disabling stdio signals the reader loop and drops the handle immediately, so
-  no restart is needed for the UI to show the correct state.
-- **stdio listener can now be stopped at runtime.** `McpHandle::stop()` flips a
-  flag checked between requests, so switching stdio off from Settings does not
-  leave a listener the UI claims is off.
-- **Liquid glass toggle was a no-op.** It only styled egui's stock widgets,
-  while PinSight paints its own cards, tiles and nav rail. A pre-blended glass
-  palette now tints every hand-painted surface (cooler translucent sheets,
-  hairline sheen, accent edge glow) in both light and dark themes, with WCAG AA
-  text contrast preserved.
-- **First click on History sometimes did nothing.** Nav-rail buttons now use an
-  id keyed to the entry instead of the layout cursor, so the press and release
-  belong to the same widget even while the first frame's font layout settles.
-- **Settings tabs wrapped/clipped at 16 pt.** The 9-tab strip now scales its
-  font to fit the column instead of breaking labels onto two lines; the liquid
-  glass hint moved to its own caption row so it no longer overlaps the switch.
-- **Switching settings tabs showed clipped / half-cut text at the top.** All
-  nine tabs shared one scroll position, so scrolling down in one tab left the
-  next tab opened halfway down with its card title cut off. Each tab now owns
-  its scroll area (and each page its own), so a newly opened tab starts at the
-  top and nothing is clipped.
-- **GIF page showed "GIF file" twice.** The card heading and the path row both
-  carried the same label; the redundant row label is gone. The gallery search
-  box and the appearance hint now share one width calculation, so they no
-  longer overlap the labels beside them in a narrow window.
-
+- **`--mcp` needed a display server / 无头启动**: It used to start the whole GUI and hang on `initialize` on headless machines; it now runs stdio headless. / 过去会启动整个 GUI 并在无显示环境卡在 `initialize`；现在无头运行 stdio。
+- **Recording a hotkey was swallowed by the global hotkey / 录制热键被全局热键吞掉**: Global bindings are released while the recorder is open and restored on close; the placeholder label is now short. / 录制时暂时释放全局绑定，关闭后恢复；提示文案改为简短标签。
+- **MCP switch could stay "on" after being turned off / MCP 开关状态不一致**: Header pill and About now follow the config toggle as the single source of truth; disabling stdio signals the reader loop so no restart is needed. / 页头与关于页以配置开关为唯一来源；关闭 stdio 会通知读取循环，无需重启即可生效。
+- **Liquid-glass toggle was a no-op / 液态玻璃开关无效**: A pre-blended glass palette now tints every hand-painted surface in light and dark themes with WCAG AA text contrast preserved. / 预混合玻璃配色现在作用于所有自绘表面（明暗主题），并保持文字对比度达 WCAG AA。
+- **Settings tabs and navigation glitches / 设置页签与导航问题**: Tabs were crammed left, wrapped/clipped at 16 pt and shared one scroll position; each tab now owns its scroll area and the strip fits the full rail. / 标签曾挤在左侧、16pt 时换行裁切且共用滚动位置；现在每个标签独立滚动，标签条占满整栏。
+- **History first click / GIF labels / gallery search / 首次点击与标签重叠**: Nav buttons key on the entry id so press/release belong to the same widget; the duplicate "GIF file" row label is gone; gallery search and appearance hint share one width calculation. / 导航按钮改用条目 id，按下与释放属于同一控件；去掉重复的 "GIF file" 行标签；图库搜索框与外观提示共用宽度计算，不再重叠。
+- **Windows smoke test found no binary / Windows 冒烟测试找不到程序**: `tools/smoke_test.py` looked for `target/release/pinsight`, but Windows builds produce `pinsight.exe`; it now resolves the binary per platform. / 脚本过去只找 `target/release/pinsight`，而 Windows 产物是 `pinsight.exe`；现在按平台解析二进制名。
+- **Sync pushes touching a workflow file were rejected / 推送工作流文件被拒**: GitHub refuses a PAT push with `.github/workflows/*` unless the token has `workflow` scope; the README now asks for Workflows: read and write and the error prints that hint. / GitHub 拒绝无 `workflow` 权限的 PAT 推送工作流文件；README 已要求 Workflows 读写权限，报错也会给出提示。
+- **Linux `clippy -D warnings` failed / Linux clippy 警告**: Windows-only helpers looked dead on other targets; they are now gated with `cfg_attr` with no behaviour change. / 仅 Windows 使用的辅助函数在其他平台被视为死代码；现已用 `cfg_attr` 门控，行为不变。
+- **`initialize` protocol version / 协议版本响应**: Now answers with the version it speaks when the client omits `protocolVersion`, instead of echoing a hardcoded default. / 客户端未带 `protocolVersion` 时返回实际支持的版本，不再回显硬编码默认值。
 
 ### Security
-- **MCP HTTP now requires a bearer token and rejects foreign `Host`s.** Any
-  local process (or a web page via DNS rebinding) could previously call
-  `capture_screenshot`, `start_recording` and `get_status` on a loopback port
-  with no auth, and `Access-Control-Allow-Origin: *` let a browser read the
-  result. Every `POST /mcp` now needs `Authorization: Bearer <token>` (256-bit
-  OS CSPRNG token, printed by `pinsight mcp-http` and shown in Settings → AI),
-  the `Host` must be loopback, CORS headers are gone, and `/health` stays open
-  for the Docker healthcheck. Concurrency is capped at 8.
-- **`&'static mut PinCtx` reentrancy (Windows):** a thread-local guard makes
-  `ctx_from()` return `None` while the modal right-click menu pumps messages,
-  removing a potential double-`&mut` alias / UB.
-- **Secrets and updates hardened:** config + backup chmod 0600 on Unix; proxy
-  password no longer enters a URL (passed via `Proxy::basic_auth`); remote
-  plaintext `http://` AI endpoints refused; batch paths sanitized and archive
-  entries checked for `..`/absolute paths before extraction.
+- **MCP HTTP requires a bearer token and rejects foreign `Host`s / MCP HTTP 需令牌并校验 Host**: `POST /mcp` needs `Authorization: Bearer <token>` (256-bit OS CSPRNG token shown by `pinsight mcp-http` and in Settings → AI), the `Host` must be loopback, CORS headers are gone, concurrency capped at 8, `/health` stays open for Docker. / 每个 `POST /mcp` 都需要令牌（256 位系统随机，命令行与设置→AI 显示），`Host` 必须为回环地址，移除 CORS 头，并发上限 8，`/health` 保留给 Docker 健康检查。
+- **`&'static mut PinCtx` reentrancy / 重入防护**: A thread-local guard makes `ctx_from()` return `None` while the modal menu pumps messages, removing a potential double-`&mut` alias / UB. / 线程局部守卫在模态菜单消息循环期间让 `ctx_from()` 返回 `None`，消除潜在双重 `&mut` 别名/未定义行为。
+- **Secrets and updates hardened / 密钥与更新加固**: config + backup chmod 0600 on Unix; proxy password no longer in URLs; remote plaintext `http://` AI endpoints refused; batch paths sanitized and archive entries checked for `..`/absolute paths. / Unix 下配置与备份设为 0600；代理密码不再进入 URL；拒绝明文 `http://` 远程 AI 端点；批处理路径净化，解压前检查 `..`/绝对路径。
 
 ### Performance
-- Gallery thumbnails bounded to 256 GPU textures with LRU eviction; hidden-
-  window background polling slowed from 100 ms to 250 ms (real events still
-  wake instantly).
+- **Gallery thumbnails bounded / 图库缩略图上限**: Capped at 256 GPU textures with LRU eviction; hidden-window background polling slowed from 100 ms to 250 ms (real events still wake instantly). / 缩略图 GPU 纹理上限 256 并 LRU 淘汰；隐藏窗口后台轮询从 100ms 降到 250ms（真实事件仍即时唤醒）。
 
-### Added
-- **Liquid-glass appearance** (Settings → Appearance): translucent surfaces,
-  hairline highlights and softer transitions in the macOS/iOS visual language,
-  on top of the existing 6 accents + dark/light. Off by default; old configs
-  load unchanged.
-- **Sync failures from a malformed secret file now say so.** The push stage's
-  `imports` is parsed by the platform before any script runs, so a duplicate
-  key in `yiqiui/pinsight-secrets/github-sync.yml` killed the stage with
-  `Failed to parse file: github-sync.yml / duplicated mapping key (4:1)` — no
-  log of what was being synced, and it reads like a broken pipeline. The
-  self-test now pins the shape the README documents (flat, one key each, the
-  secret imported by that one stage only), and the `.cnb.yml` comment next to
-  the `imports` plus both READMEs name that error and its one-line fix.
-
-- **Three AI wire protocols: Claude, Gemini and everything OpenAI-compatible.**
-  The vision client only spoke `/chat/completions`, so a Claude or Gemini key
-  could not be used at all. It now dispatches on a provider — `openai`
-  (OpenAI, DeepSeek, xAI Grok, OpenRouter, Qwen-VL, GLM-4V, Kimi, SiliconFlow,
-  Ollama / LM Studio), `anthropic` (`POST {base}/messages`, `x-api-key` +
-  `anthropic-version`, image block first) and `google`
-  (`POST {base}/models/{model}:generateContent?key=…`, `inlineData`,
-  `systemInstruction`) — each with its own request body and response parser.
-  The Settings → AI provider dropdown carries the protocol with the row
-  (OpenAI / Anthropic Claude / Google Gemini / xAI Grok / DeepSeek /
-  OpenRouter / Qwen-VL / GLM-4V / Kimi / SiliconFlow / Ollama / Custom), plus a
-  separate **Protocol** row for a hand-typed gateway; a hand-edited URL with no
-  dropdown choice is guessed from the host. `pinsight ai --provider` and the
-  MCP `ai_analyze` tool's new `provider` / `model` arguments override it per
-  call. Tests pin the wire shape of each protocol against a mock server
-  (headers, path, query) and the three response parsers.
-- **The AI answer panel names the model, shows what was asked, and takes a
-  follow-up.** A Claude answer is not an OpenAI answer, so the panel now says
-  which model produced it and echoes the instruction. A follow-up field asks a
-  second question about the same crop without closing the panel; while it has
-  focus, Enter submits the question instead of confirming the whole capture.
-- **Global hotkey `Ctrl+Shift+I`: ask the model about the last capture.**
-  The AI-era counterpart of `Ctrl+Shift+S` (save last) — the AI path no longer
-  requires opening the window first. Unconfigured, it says why and opens
-  Settings → AI; also in the tray menu.
-- **Docker image for the headless MCP server.** The desktop app is
-  desktop-only by design (capture, pins, recording, hotkeys, tray; no WebView),
-  so the image ships what genuinely works without a window: `pinsight mcp-http`
-  plus Tesseract (English + Chinese + Japanese) and the vision client.
-  `ocr_image`, `ai_analyze` and `long_screenshot` work in the container; the
-  UI-backed tools fail at once with a "needs the window" message. `HEALTHCHECK`
-  runs a new `pinsight healthcheck` subcommand that probes `/health` and
-  confirms the answer is PinSight. CI lints the Dockerfile with hadolint and
-  syntax-checks the entrypoint.
-- **A process-level smoke test (`tools/smoke_test.py`).** Unit tests cover the
-  pure functions; this runs the built binary and checks the two MCP transports,
-  the three AI wire protocols against a local mock endpoint, the CLI and the
-  Docker healthcheck. It needs no display server and no network, so both CI
-  pipelines run it.
-- **Clear the whole gallery, with the same undo bar as a delete.** The gallery
-  had no way to empty itself — the only "clear history" was in the tray menu
-  and it dropped the *in-memory* recent list, not the files. "Clear all" now
-  sits at the far right of the gallery toolbar, takes two presses (the label
-  turns red and says how many will go), and moves the files to the trash so the
-  toast keeps its Undo button for ten seconds. Same rule as deleting a
-  selection: nothing is destroyed outright.
-- **Arrow-key navigation in the gallery.** Photos, Finder and every web gallery
-  let you walk the grid with the arrow keys and open a tile with Enter, and an
-  image viewer that only responded to the mouse was the one thing every
-  keyboard user bumped into. `←/→/↑/↓` move the focus ring (the column count
-  follows the window width), `Enter` opens the focused capture in the editor,
-  the ring is drawn on the tile as an accent outline, and a quiet hint next to
-  the search box names the two keys. The cursor only appears once you press an
-  arrow, so it never steals Enter from a focused field.
-
-### Fixed
-
-- **`pinsight --mcp` no longer needs a display server.** It used to start the
-  whole GUI (event loop, tray, hotkey registration) and spawn the stdio server
-  alongside it, so an MCP client on a headless machine — CI, a server, an ssh
-  session — hung on `initialize` forever, and a box without X11/Wayland aborted
-  with a winit error. `--mcp` now runs the stdio server headless (no window, no
-  event loop); `--mcp --with-gui` keeps the old behaviour for the tools that
-  need the window. This is also what makes the Docker image possible.
-- **Recording a hotkey no longer gets swallowed by the global hotkey it is
-  trying to capture.** Pressing an already-bound combination (Ctrl+Shift+F)
-  during recording started a full-screen capture and copied it to the
-  clipboard, and the recorder never saw the keypress — because the OS had
-  already handed that combination to us. The global bindings are now released
-  while a recorder is open and put back when it closes (bound / cancel /
-  rejected / leaving the tab). The recorder's placeholder is also a short
-  label now: the full sentence ("Press the new combination… (Esc to cancel)")
-  ran into the Record button, or wrapped to three lines in a 22 px field.
-- **`initialize` answers with the protocol version it speaks** when the client
-  omits `protocolVersion`, instead of always echoing a hardcoded default.
-
-### Changed
-
-- **A dimmed Action Bar pill is now a path to Settings, not a dead end.** OCR,
-  Translate, AI and Upload render disabled when they are not configured, and
-  the only explanation used to be a hover tooltip. Clicking a dimmed pill whose
-  state can be fixed from a settings tab now opens that tab (AI → AI, the rest
-  → Output). OCR on a machine with no engine has no such destination, so that
-  pill stays inert and its tooltip still explains why.
-- **The GIF editor looks like the rest of the app.** It was a bare
-  `egui::Heading` followed by stock `selectable_label` / `DragValue` /
-  `Slider` widgets — the only page not built from the app's own cards and
-  segmented controls. It is now the same card rhythm as Capture and History:
-  page header, section header, `field_row` labels, segmented operation picker,
-  primary button, and the result as a card with a success tick or an error
-  cross plus an "Open" link.
-- **`gif_input` reads "GIF file"** instead of repeating the section title
-  ("Input GIF" appeared twice, once as the card header and once as the row
-  label).
-- **Sync is push-triggered, with no timer at all.** A commit on GitHub reaches
-  CNB in seconds: `ci.yml`'s `notify-cnb` job calls the CNB OPENAPI
-  (`api_trigger_sync`) at the moment the push lands, and `.cnb.yml` runs the
-  same sync job for that event as it already does for a CNB push. The `crontab`
-  entries are gone, so an idle repo runs no sync builds. Needs
-  `CNB_TRIGGER_TOKEN` in the GitHub repo's Actions secrets; because nothing
-  polls behind it, a missing token or a refused trigger now fails the
-  `notify-cnb` job instead of being swallowed.
-
-### Added
-
-- **Versioning policy.** `docs/VERSIONING.md` defines the SemVer/Keep-a-Changelog
-  bump rules (0.x: feature -> minor, fix -> patch; 1.0+: standard SemVer) and
-  the release checklist aligned with the existing `release.yml` guards.
-- **CNB-hosted CI.** The repository is mirrored on cnb.cool but its only CI was
-  `.github/workflows/`, which CNB never runs — so `check-status` on a CNB pull
-  request always came back empty. `.cnb.yml` now runs the same four checks
-  (`fmt`, `clippy -D warnings`, `test`, `release build`) on Linux **amd64 and
-  arm64** for `main` pushes and pull requests. GitHub keeps running its own
-  `ci.yml` / `release.yml`; the two are independent.
-- **The two repositories stay on the same code, and CNB does all of the
-  syncing.** `tools/sync_mirror.py --direction both` runs in the CNB pipeline:
-  pulls GitHub's `main` and tags, then pushes CNB's `main` and tags back to
-  GitHub. Code flows both ways — whichever side is ahead wins, and a merge
-  commit joins them when both moved, never a force push. Tags travel both ways
-  too, except that a tag GitHub already has is left alone. Only code and tags
-  cross: Releases and their build artefacts are not mirrored, and
-  `release.yml` on GitHub stays the single place the six platform packages are
-  built and published.
-  The write access to GitHub comes from `GITHUB_SYNC_TOKEN`, a fine-grained
-  PAT imported from a secret repository by the one stage that pushes, so
-  nothing needs to run on GitHub's side — `.github/workflows/sync-cnb.yml` is
-  gone and a commit pushed from CNB now fires GitHub's own `on: push`
-  workflows, so the code that arrives gets built without being dispatched.
-  The pull still needs only `CNB_TOKEN`; a missing token fails just the one
-  stage that talks to GitHub, loudly.
-
-### Changed
-
-- **The sync no longer mirrors Releases or build artefacts.** The Release
-  mirror downloaded every GitHub asset and re-uploaded it to CNB on each run,
-  which meant copying binaries around and two sets of artefacts to keep in
-  step. It is gone: `.cnb.yml`'s sync job is two stages (pull, push), all that
-  crosses over is source and tags, and CNB no longer keeps a Release of its
-  own.
-
-### Fixed
-
-- **Windows smoke test found no release binary.** 	ools/smoke_test.py looked
-  for 	arget/release/pinsight, but Windows builds produce pinsight.exe, so
-  the CI smoke step failed after a successful build.
-- **Sync pushes that touch a workflow file were rejected.** GitHub refuses a PAT
-  push containing `.github/workflows/*` unless the token carries the `workflow`
-  scope, which the setup steps did not mention:
-  `refusing to allow a Personal Access Token to create or update workflow
-  .github/workflows/ci.yml without workflow scope`. The README now asks for
-  **Workflows: read and write** alongside **Contents: read and write**, and a
-  rejected push prints that hint instead of the bare git error.
-- **Linux `clippy -D warnings` failed on warnings that only ever showed up
-  outside Windows.** GitHub's CI is `windows-latest`, so nothing had compiled
-  the Linux target with warnings denied: `build.rs` imported `PathBuf`/`Command`
-  for a `#[cfg(windows)]` block, and a dozen Windows-only helpers (`effects`,
-  `hdr`, `window_shadow`, `PinEvent::{Copy,CopyText,SaveAs,Play}`, `Gesture::decode`,
-  the pin viewport's `audio_path`, the capture stubs, the recorder's `cursor_*`
-  fields) looked dead on the other platforms. All gated with `cfg_attr`, no
-  behaviour changed.
+## [Unreleased]
 
 ## [0.1.4] - 2026-12-16
 
