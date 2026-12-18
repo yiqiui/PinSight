@@ -628,8 +628,37 @@ mod imp {
         ctx.bgra = out;
     }
 
+    /// Per-thread flag: set while a message handler is inside a *modal* UI
+    /// operation (the right-click `TrackPopupMenu`). Windows pumps messages
+    /// on the calling thread while a modal menu is open, so a re-entrant
+    /// `WM_PAINT` could otherwise hand out a second `&mut PinCtx` to the same
+    /// object — undefined behaviour. Any re-entrant message during that window
+    /// must see "no context" instead.
+    #[cfg(windows)]
+    pub(super) mod modal_guard {
+        use std::cell::Cell;
+        thread_local! {
+            static ACTIVE: Cell<bool> = const { Cell::new(false) };
+        }
+        pub fn enter() {
+            ACTIVE.with(|v| v.set(true));
+        }
+        pub fn leave() {
+            ACTIVE.with(|v| v.set(false));
+        }
+        pub fn is_active() -> bool {
+            ACTIVE.with(|v| v.get())
+        }
+    }
+
     unsafe fn ctx_from(hwnd: HWND) -> Option<&'static mut PinCtx> {
         unsafe {
+            // Do not fabricate a second `&mut` while a modal menu owns the
+            // thread. Re-entrant WM_PAINT/WM_* simply see no context.
+            #[cfg(windows)]
+            if modal_guard::is_active() {
+                return None;
+            }
             let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut PinCtx;
             ptr.as_mut()
         }
@@ -734,6 +763,11 @@ mod imp {
         let _ = GetCursorPos(&mut point);
         // Without this the menu can stay open when it loses focus.
         let _ = SetForegroundWindow(hwnd);
+        // `TrackPopupMenu(TPM_RETURNCMD)` runs a nested message loop on this
+        // thread: WM_PAINT and other messages reach `wndproc` again while the
+        // `&mut PinCtx` passed to `show_menu` is live. Block re-entrant access
+        // for the duration so no second alias can be created.
+        modal_guard::enter();
         let picked = TrackPopupMenu(
             menu,
             TPM_LEFTALIGN | TPM_RETURNCMD | TPM_RIGHTBUTTON,
@@ -743,6 +777,7 @@ mod imp {
             hwnd,
             None,
         );
+        modal_guard::leave();
         let _ = DestroyMenu(zoom_menu);
         let _ = DestroyMenu(menu);
         if picked.0 != 0 {
@@ -1570,7 +1605,23 @@ impl Pin {
 
 #[cfg(all(test, windows))]
 mod snap_tests {
+    use super::imp::modal_guard;
     use super::imp::snap_to_bounds;
+
+    #[test]
+    fn modal_guard_blocks_reentrant_context_access() {
+        assert!(!modal_guard::is_active());
+        modal_guard::enter();
+        assert!(
+            modal_guard::is_active(),
+            "a modal menu must suppress ctx_from"
+        );
+        modal_guard::leave();
+        assert!(
+            !modal_guard::is_active(),
+            "the guard must always be released"
+        );
+    }
 
     #[test]
     fn snaps_when_close_to_edges() {

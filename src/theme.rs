@@ -233,12 +233,21 @@ pub fn with_alpha(color: egui::Color32, alpha: u8) -> egui::Color32 {
 }
 
 /// Install the theme for the whole context. Safe to call every frame.
-pub fn apply(ctx: &egui::Context, mode: ThemeMode, accent: Accent, custom: [u8; 3]) {
+pub fn apply(
+    ctx: &egui::Context,
+    mode: ThemeMode,
+    accent: Accent,
+    custom: [u8; 3],
+    liquid_glass: bool,
+) {
     ctx.set_theme(mode.preference());
     for theme in [egui::Theme::Dark, egui::Theme::Light] {
         let palette = Palette::for_theme(theme, accent, custom);
         ctx.style_mut_of(theme, |style| {
             style.visuals = visuals_for(palette);
+            if liquid_glass {
+                apply_liquid_glass(&mut style.visuals, palette, theme);
+            }
             style.spacing.item_spacing = egui::vec2(10.0, 10.0);
             style.spacing.button_padding = egui::vec2(12.0, 7.0);
             style.spacing.interact_size = egui::vec2(30.0, 28.0);
@@ -295,6 +304,46 @@ pub fn text_styles(scale: f32) -> std::collections::BTreeMap<egui::TextStyle, eg
 /// A "section heading" font, used by the page headers.
 pub fn h2() -> egui::TextStyle {
     egui::TextStyle::Name("h2".into())
+}
+
+/// Apply the "liquid glass" finishing pass on top of the base visuals.
+///
+/// egui draws flat rectangles, so a true real-time blur of the desktop behind
+/// the window is out of scope without a compositor/WebView. What we *can* do
+/// with zero per-frame cost is reproduce the language of macOS/iOS glass:
+/// translucent fills (the window keeps its rounded corners and soft shadow),
+/// a hairline highlight stroke on raised surfaces, and gentler hover/active
+/// transitions. Contrast-critical text colours are left untouched — every
+/// glass tint sits behind the text, never on top of it.
+fn apply_liquid_glass(v: &mut egui::Visuals, p: Palette, theme: egui::Theme) {
+    let glass = with_alpha(p.card, if p.dark { 225 } else { 238 });
+    let glass_hover = with_alpha(p.card_hover, if p.dark { 235 } else { 245 });
+    // A thin light stroke on dark, a thin white sheen on light, reads as the
+    // bevel of a glass pane without animating or allocating per frame.
+    let sheen = if p.dark {
+        with_alpha(egui::Color32::WHITE, 22)
+    } else {
+        with_alpha(egui::Color32::WHITE, 210)
+    };
+    v.window_fill = glass;
+    v.panel_fill = with_alpha(p.bg, if p.dark { 235 } else { 244 });
+    v.window_shadow = egui::epaint::Shadow {
+        offset: [0, 10],
+        blur: 32,
+        spread: 0,
+        color: egui::Color32::from_black_alpha(if p.dark { 150 } else { 54 }),
+    };
+    v.widgets.noninteractive.bg_fill = glass;
+    v.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, sheen);
+    v.widgets.inactive.bg_fill = glass;
+    v.widgets.inactive.weak_bg_fill = with_alpha(p.card, if p.dark { 210 } else { 226 });
+    v.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, sheen);
+    v.widgets.hovered.bg_fill = glass_hover;
+    v.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, with_alpha(p.accent, 120));
+    v.widgets.active.bg_fill = with_alpha(p.accent, if p.dark { 110 } else { 70 });
+    v.widgets.open.bg_fill = glass_hover;
+    v.faint_bg_color = with_alpha(p.card, if p.dark { 200 } else { 210 });
+    let _ = theme; // both themes handled via `p.dark` above
 }
 
 fn visuals_for(p: Palette) -> egui::Visuals {

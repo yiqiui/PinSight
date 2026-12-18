@@ -59,6 +59,16 @@
       script: cargo clippy --all-targets -- -D warnings
     - name: cargo test
       script: cargo test --all-targets
+    - name: cargo audit (dependency CVEs, informational)
+      script: |
+        # Informational: surface dependency advisories without breaking the
+        # build on a transitive advisory we cannot fix in this release.
+        (cargo install cargo-audit --locked --version 0.21.2 >/dev/null 2>&1 || true)
+        if command -v cargo-audit >/dev/null 2>&1; then
+          cargo audit || echo "cargo audit reported advisories (see above)"
+        else
+          echo "cargo-audit unavailable; skipped"
+        fi
     - name: cargo build --release
       script: cargo build --release
     # The process-level smoke test: the two MCP transports, the three AI wire

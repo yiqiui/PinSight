@@ -378,7 +378,12 @@ PINSIGHT_UPX_ONLY=1 python tools/_repackage_portable.py    # 只出 UPX 版
 
 或在 **设置 → AI → 在本机 127.0.0.1 提供 HTTP 接口** 打开开关（默认端口 8712，可改），
 开关即时生效，不需要重启。端点：`POST http://127.0.0.1:8712/mcp`（JSON-RPC 2.0，支持批量），
-`GET /health` 返回服务状态。设置页还会给出可直接粘贴的客户端配置（「复制客户端命令」）。
+`GET /health` 返回服务状态。
+
+**HTTP 传输需要鉴权**：`pinsight mcp-http` 启动时会打印一枚 `Authorization: Bearer …` 令牌，
+每次 `POST /mcp` 都要在请求头里带上它（只接受回环 `Host`，不返回 CORS 头，浏览器跨源读不到）。
+设置 → AI 会显示令牌，并给出带好请求头、可直接粘贴的 `mcpServers` 配置（「复制客户端命令」）。
+`GET /health` 保持公开，供 Docker 健康检查使用。
 
 日志写 stderr，stdout 只输出 JSON-RPC，符合 MCP stdio 约定。
 

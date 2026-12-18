@@ -5,7 +5,7 @@ edition = "2024"
 description = "Native screenshot, annotation, pinboard, long-capture and recording tool with an MCP server — no WebView."
 license = "Apache-2.0"
 authors = ["PinSight contributors"]
-repository = "https://github.com/yiqiui/PinSight"
+repository = "https://cnb.cool/yiqiui/PinSight"
 keywords = ["screenshot", "pin", "mcp", "egui", "windows"]
 categories = ["graphics", "gui"]
 rust-version = "1.85"
@@ -46,6 +46,8 @@ serde_json = "1.0.154"
 # SHA-256 verification of downloaded updates (defence against corruption /
 # tampering). `hex` is only used to encode the digest.
 sha2 = "0.10"
+# CSPRNG for the MCP loopback HTTP bearer token.
+getrandom = "0.3"
 hex = "0.4"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "multipart", "json", "rustls-tls", "socks"] }
 tiny-skia = "0.12.0"
