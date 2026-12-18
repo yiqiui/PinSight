@@ -67,7 +67,7 @@ Indicative figures for typical desktop screenshot tools on Windows x64 (idle / c
 
 | Product | Install size | Idle RAM | Idle CPU | Capture | Annotate | Long shot | Record | OCR | Pin board | MCP / AI | Open source |
 |---|---:|---:|---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
-| **PinSight 0.15** | **~4–16 MB** | **~140 MB** | **~0%** | ✅ | ✅ 12 tools + layers | ✅ 2-axis | ✅ GIF/MP4 | ✅ offline + AI | ✅ groups | ✅ built-in | ✅ Apache-2.0 |
+| **PinSight 0.15** | **~4–16 MB** | **~140 MB RSS¹** | **~0%** | ✅ | ✅ 12 tools + layers | ✅ 2-axis | ✅ GIF/MP4 | ✅ offline + AI | ✅ groups | ✅ built-in | ✅ Apache-2.0 |
 | Snipaste | ~8 MB | ~60 MB | ~0% | ✅ | ✅ rich | ⚠️ basic | ❌ | ⚠️ plugin | ✅ | ❌ | ❌ |
 | PixPin | ~30 MB | ~150 MB | ~1% | ✅ | ✅ rich | ✅ | ✅ | ✅ | ✅ | ❌ | ❌ |
 | Flameshot | ~15 MB | ~90 MB | ~0% | ✅ | ✅ | ⚠️ | ❌ | ⚠️ | ❌ | ❌ | ✅ GPL |
@@ -75,6 +75,8 @@ Indicative figures for typical desktop screenshot tools on Windows x64 (idle / c
 
 **Strengths:** smallest native feature-complete build, offline OCR, MCP/AI built in, fully open, cross-platform pins.
 **Trade-offs:** Windows has the deepest pin behaviour (macOS/Linux use egui viewports); long capture still dislikes sticky headers and heavy animation; MP4/camera/audio need `ffmpeg`.
+
+¹ **On the idle RAM figure:** ~140 MB is the process working set (RSS), not private memory. Measured on Linux (Xvfb, software GL): ~112 MB PSS, of which ~55 MB is the shared OpenGL driver (`libLLVM` + Mesa) and the rest is shared font/GTK pages and ~40 MB private heap/font atlas. The number is honest but not a differentiator: any GPU-backed desktop app on the same box shows a similar RSS. PinSight trims its private working set when hidden to the tray and on Windows re-trims twice after startup and every 45 s; embedded UI fonts are memory-mapped instead of heap-copied. Where the table claims an advantage it is about *capability density* (features per MB), not a lower absolute RSS than Snipaste.
 
 ## Known limitations
 
