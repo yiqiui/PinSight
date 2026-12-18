@@ -59,6 +59,16 @@
       script: cargo clippy --all-targets -- -D warnings
     - name: cargo test
       script: cargo test --all-targets
+    - name: cargo audit (dependency CVEs, informational)
+      script: |
+        # Informational only. Install is behind a flag so a normal push does
+        # not spend ~2 minutes compiling a tool that cannot fix the report.
+        if [ "${RUN_CARGO_AUDIT:-0}" = "1" ]; then
+          cargo install cargo-audit --locked --version 0.22.0
+          cargo audit || echo "cargo audit reported advisories (see above)"
+        else
+          echo "cargo audit skipped (set RUN_CARGO_AUDIT=1 to enable)"
+        fi
     - name: cargo build --release
       script: cargo build --release
     # The process-level smoke test: the two MCP transports, the three AI wire

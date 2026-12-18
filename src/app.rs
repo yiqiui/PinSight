@@ -1,7 +1,7 @@
 //! Application shell: navigation, capture page, pin board, settings and the
 //! background job plumbing.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender};
@@ -578,6 +578,10 @@ pub struct PinSightApp {
     // ---- view state -------------------------------------------------------
     page: Page,
     textures: HashMap<String, egui::TextureHandle>,
+    /// Insertion order of gallery thumbnails, for a bounded GPU-texture cache.
+    /// Without a cap a few thousand captures retain every 168×112 RGBA texture
+    /// for the whole session (tens of MB) even after scrolling far away.
+    hist_texture_order: VecDeque<String>,
     font_report: FontReport,
     hotkey_draft: HotkeyConfig,
     save_dir_draft: String,
@@ -671,6 +675,7 @@ impl PinSightApp {
             config.theme,
             config.accent,
             config.accent_custom,
+            config.ui_prefs.liquid_glass,
         );
         let font_report = fonts::apply(
             &cc.egui_ctx,
@@ -829,6 +834,7 @@ impl PinSightApp {
             ffmpeg: record_ffmpeg(),
             page: Page::Capture,
             textures: HashMap::new(),
+            hist_texture_order: VecDeque::new(),
             font_report,
             last_capture_at: None,
             last_region: None,
@@ -4638,6 +4644,7 @@ impl PinSightApp {
                     } else {
                         self.history.clear();
                         self.textures.retain(|key, _| !key.starts_with("hist-"));
+                        self.hist_texture_order.clear();
                         self.toast(self.tr.tr.tray_history_cleared_toast, false);
                     }
                 }
@@ -5012,6 +5019,7 @@ impl PinSightApp {
             self.config.theme,
             self.config.accent,
             self.config.accent_custom,
+            self.config.ui_prefs.liquid_glass,
         );
         let _ = self.config.save();
         ctx.request_repaint();
@@ -5849,7 +5857,7 @@ impl PinSightApp {
                 continue; // never overwrite an existing capture
             }
             if std::fs::rename(path, &target).is_ok() {
-                self.textures.remove(&format!("hist-{}", path.display()));
+                self.forget_hist_texture(path);
                 renamed += 1;
             }
         }
@@ -6024,6 +6032,13 @@ impl PinSightApp {
         out
     }
 
+    /// Drop one gallery thumbnail from both the GPU cache and its LRU order.
+    fn forget_hist_texture(&mut self, path: &std::path::Path) {
+        let key = format!("hist-{}", path.display());
+        self.textures.remove(&key);
+        self.hist_texture_order.retain(|k| k != &key);
+    }
+
     fn history_texture(
         &mut self,
         ctx: &egui::Context,
@@ -6039,7 +6054,17 @@ impl PinSightApp {
             img.as_raw(),
         );
         let tex = ctx.load_texture(key.clone(), color, egui::TextureOptions::LINEAR);
-        self.textures.insert(key, tex.clone());
+        self.textures.insert(key.clone(), tex.clone());
+        self.hist_texture_order.push_back(key);
+        // Keep at most 256 gallery thumbnails (≈ 20 MB of RGBA at 168×112).
+        // Evict least-recently *inserted*; a scrolled-back image is simply
+        // decoded again, which is cheap for a 168 px JPEG/PNG.
+        const MAX_HIST_TEXTURES: usize = 256;
+        while self.hist_texture_order.len() > MAX_HIST_TEXTURES {
+            if let Some(old) = self.hist_texture_order.pop_front() {
+                self.textures.remove(&old);
+            }
+        }
         Some(tex)
     }
 
@@ -6061,7 +6086,7 @@ impl PinSightApp {
         for path in paths {
             match crate::trash::move_to_trash(path, &bin) {
                 Ok(trashed) => {
-                    self.textures.remove(&format!("hist-{}", path.display()));
+                    self.forget_hist_texture(path);
                     // The last capture card points at a file that no longer
                     // exists; drop the reference instead of a dead thumbnail.
                     if self.last_saved.as_deref() == Some(path.as_path()) {
@@ -7040,6 +7065,19 @@ impl PinSightApp {
                     self.config.theme = mode;
                     self.apply_theme(&ctx);
                 }
+            });
+
+            ui::field_row(ui, p, t.liquid_glass, |ui| {
+                let mut glass = self.config.ui_prefs.liquid_glass;
+                if ui::toggle(ui, p, &mut glass).changed() {
+                    self.config.ui_prefs.liquid_glass = glass;
+                    self.apply_theme(&ctx);
+                }
+                ui.label(
+                    egui::RichText::new(t.liquid_glass_hint)
+                        .size(ui::scaled(ui, 11.0))
+                        .color(p.text_weak),
+                );
             });
 
             ui::field_row(ui, p, t.accent, |ui| {
@@ -9591,6 +9629,13 @@ impl PinSightApp {
                     let _ = self.config.save();
                 }
             });
+            if let Some(problem) = crate::ai::url_problem(&self.config.ai.base_url) {
+                ui.label(
+                    egui::RichText::new(problem)
+                        .size(ui::scaled(ui, 11.0))
+                        .color(p.warn),
+                );
+            }
 
             ui::field_row(ui, p, t.ai_api_key, |ui| {
                 if ui
@@ -9786,6 +9831,29 @@ impl PinSightApp {
                     }),
             );
 
+            if let Some(token) = self.mcp_http.as_ref().map(|h| h.token.clone()) {
+                ui.add_space(6.0);
+                ui::field_row(ui, p, t.mcp_http_token, |ui| {
+                    ui.label(
+                        egui::RichText::new(&token)
+                            .size(ui::scaled(ui, 11.0))
+                            .monospace()
+                            .color(p.text_weak),
+                    );
+                    if ui::icon_button(ui, p, Icon::Copy, false, t.mcp_http_token).clicked() {
+                        if let Ok(mut clipboard) = arboard::Clipboard::new() {
+                            let _ = clipboard.set_text(token.clone());
+                            self.toast(self.tr.tr.copied, false);
+                        }
+                    }
+                });
+                ui.label(
+                    egui::RichText::new(t.mcp_http_token_hint)
+                        .size(ui::scaled(ui, 11.0))
+                        .color(p.text_weak),
+                );
+            }
+
             ui.add_space(6.0);
             ui::field_row(ui, p, t.mcp_tools_count, |ui| {
                 ui.label(
@@ -9826,7 +9894,11 @@ impl PinSightApp {
         if let Some(http) = &self.mcp_http {
             serde_json::json!({
                 "mcpServers": {
-                    "pinsight": {"type": "http", "url": http.url()}
+                    "pinsight": {
+                        "type": "http",
+                        "url": http.url(),
+                        "headers": {"Authorization": http.auth_header()}
+                    }
                 }
             })
             .to_string()
@@ -11070,7 +11142,11 @@ impl eframe::App for PinSightApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
             ctx.request_repaint();
         } else {
-            ctx.request_repaint_after(Duration::from_millis(100));
+            // Hotkeys, tray clicks and MCP requests all call `request_repaint`
+            // through their own wake hooks. This timer is only a slow safety
+            // net for jobs that finish without a wake (e.g. a file watcher);
+            // 250 ms keeps background CPU near zero without a visible delay.
+            ctx.request_repaint_after(Duration::from_millis(250));
         }
     }
 

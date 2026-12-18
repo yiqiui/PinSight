@@ -18,7 +18,8 @@ edges are.
 
 - Pixel-perfect parity with Snipaste/PixPin.
 - Windows-only behaviour: the same tree builds and runs on macOS and Linux
-  (pins fall back to an egui viewport, tray is Windows-only).
+  (pins fall back to an egui viewport; the tray uses Win32 on Windows and
+  `tray-icon` / AppIndicator on macOS and Linux).
 - OCR, cloud sync, accounts, telemetry.
 - Plugin system.
 
@@ -253,7 +254,8 @@ five minutes.
 
 `mcp.rs` implements a minimal MCP server by hand:
 
-- newline-delimited JSON-RPC 2.0 on stdin/stdout;
+- newline-delimited JSON-RPC 2.0 on stdin/stdout, plus a loopback HTTP
+  transport (`mcp-http`) that requires a bearer token and a loopback `Host`;
 - `initialize`, `ping`, `tools/list`, `tools/call`;
 - empty `resources/list` and `prompts/list`;
 - tool errors are returned as `isError: true` content, not JSON-RPC errors;

@@ -170,14 +170,29 @@ def wait_health(port: int, timeout: float = 20.0) -> bool:
     return False
 
 
-def http_post(port: int, body) -> tuple[int, str]:
-    """POST `body` to /mcp. A `str` is sent verbatim (for the malformed-JSON
-    check); anything else is JSON-encoded."""
+def http_token(proc) -> str:
+    """Read the bearer token printed by `pinsight mcp-http` at startup."""
+    deadline = time.time() + 20
+    while time.time() < deadline:
+        line = proc.stdout.readline()
+        if not line:
+            break
+        if line.startswith("Authorization:"):
+            return line.split(":", 1)[1].strip()
+    return ""
+
+
+def http_post(port: int, token: str, body) -> tuple[int, str]:
+    """POST `body` to /mcp with `token` ("" = unauthenticated). A `str` body
+    is sent verbatim (for the malformed-JSON check); else JSON-encoded."""
     data = body.encode() if isinstance(body, str) else json.dumps(body).encode()
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers["Authorization"] = token
     req = urllib.request.Request(
         f"http://127.0.0.1:{port}/mcp",
         data=data,
-        headers={"Content-Type": "application/json"},
+        headers=headers,
     )
     try:
         r = urllib.request.urlopen(req, timeout=30)
@@ -319,9 +334,13 @@ def check_mcp_http(binary: str, tmp: str) -> None:
     )
     try:
         up = wait_health(port)
+        token = http_token(proc)
+        check("mcp-http prints a bearer token at startup", bool(token))
         check("the endpoint comes up and answers /health", up)
         if not up:
             return
+        st, b = http_post(port, "", {"jsonrpc": "2.0", "id": 0, "method": "ping"})
+        check("POST /mcp without a token is rejected (401)", st == 401, f"{st} {b[:80]}")
         body = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{port}/health").read())
         check(
             "/health names the service and the version",
@@ -329,21 +348,25 @@ def check_mcp_http(binary: str, tmp: str) -> None:
             json.dumps(body),
         )
 
-        st, b = http_post(port, {"jsonrpc": "2.0", "id": 1, "method": "initialize"})
+        st, b = http_post(port, token,
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize"})
         check("POST /mcp: initialize over HTTP", st == 200 and "pinsight" in b)
-        st, b = http_post(port, {"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+        st, b = http_post(port, token,
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
         check("POST /mcp: tools/list over HTTP", st == 200 and len(json.loads(b)["result"]["tools"]) == 11)
         st, b = http_post(
-            port,
+            port, token,
             [
                 {"jsonrpc": "2.0", "id": 3, "method": "ping"},
                 {"jsonrpc": "2.0", "id": 4, "method": "ping"},
             ],
         )
         check("POST /mcp: a batch is answered message by message", st == 200 and len(json.loads(b)) == 2)
-        st, b = http_post(port, {"jsonrpc": "2.0", "method": "notifications/initialized"})
+        st, b = http_post(port, token,
+            {"jsonrpc": "2.0", "method": "notifications/initialized"})
         check("POST /mcp: a notification is 202 with no body", st == 202 and b == "", f"{st} {b[:60]}")
-        st, b = http_post(port, "{not json")
+        st, b = http_post(port, token,
+            "{not json")
         check("POST /mcp: garbage is a 400 parse error", st == 400 and "-32700" in b, f"{st} {b[:80]}")
         try:
             urllib.request.urlopen(f"http://127.0.0.1:{port}/nope", timeout=5)
@@ -367,7 +390,7 @@ def check_mcp_http(binary: str, tmp: str) -> None:
         # clean, fast answer (needs Tesseract on this machine, so tolerate the
         # "not available" message rather than failing the whole run).
         st, b = http_post(
-            port,
+            port, token,
             {"jsonrpc": "2.0", "id": 5, "method": "tools/call",
              "params": {"name": "ocr_image", "arguments": {"path": IMAGE}}},
         )
@@ -377,7 +400,7 @@ def check_mcp_http(binary: str, tmp: str) -> None:
         check("ocr_image runs (or reports a missing engine, not a crash)", ok, text[:160])
 
         st, b = http_post(
-            port,
+            port, token,
             {"jsonrpc": "2.0", "id": 6, "method": "tools/call",
              "params": {"name": "ocr_image", "arguments": {}}},
         )
@@ -515,8 +538,10 @@ def check_ai_protocols(binary: str, tmp: str) -> None:
         )
         try:
             check("MCP HTTP comes up for the ai_analyze check", wait_health(port))
+            ai_token = http_token(proc)
+            check("ai MCP HTTP prints its bearer token", bool(ai_token))
             st, b = http_post(
-                port,
+                port, ai_token,
                 {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                  "params": {"name": "ai_analyze",
                             "arguments": {"path": IMAGE, "prompt": "what is this"}}},
@@ -527,7 +552,7 @@ def check_ai_protocols(binary: str, tmp: str) -> None:
             check("MCP ai_analyze answers through the configured protocol", ok, text[:160])
 
             st, b = http_post(
-                port,
+                port, ai_token,
                 {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
                  "params": {"name": "ai_analyze",
                             "arguments": {"path": IMAGE, "prompt": "q",
@@ -560,8 +585,9 @@ def check_ai_protocols(binary: str, tmp: str) -> None:
             )
             try:
                 if wait_health(port + 1):
+                    token2 = http_token(proc2)
                     st, b = http_post(
-                        port + 1,
+                        port + 1, token2,
                         {"jsonrpc": "2.0", "id": 3, "method": "tools/call",
                          "params": {"name": "ai_analyze",
                                     "arguments": {"path": IMAGE, "prompt": "q"}}},

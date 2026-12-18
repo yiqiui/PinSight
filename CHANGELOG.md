@@ -6,7 +6,33 @@ All notable changes to PinSight are documented here. The format follows
 
 ## [Unreleased]
 
+### Security
+- **MCP HTTP now requires a bearer token and rejects foreign `Host`s.** Any
+  local process (or a web page via DNS rebinding) could previously call
+  `capture_screenshot`, `start_recording` and `get_status` on a loopback port
+  with no auth, and `Access-Control-Allow-Origin: *` let a browser read the
+  result. Every `POST /mcp` now needs `Authorization: Bearer <token>` (256-bit
+  OS CSPRNG token, printed by `pinsight mcp-http` and shown in Settings → AI),
+  the `Host` must be loopback, CORS headers are gone, and `/health` stays open
+  for the Docker healthcheck. Concurrency is capped at 8.
+- **`&'static mut PinCtx` reentrancy (Windows):** a thread-local guard makes
+  `ctx_from()` return `None` while the modal right-click menu pumps messages,
+  removing a potential double-`&mut` alias / UB.
+- **Secrets and updates hardened:** config + backup chmod 0600 on Unix; proxy
+  password no longer enters a URL (passed via `Proxy::basic_auth`); remote
+  plaintext `http://` AI endpoints refused; batch paths sanitized and archive
+  entries checked for `..`/absolute paths before extraction.
+
+### Performance
+- Gallery thumbnails bounded to 256 GPU textures with LRU eviction; hidden-
+  window background polling slowed from 100 ms to 250 ms (real events still
+  wake instantly).
+
 ### Added
+- **Liquid-glass appearance** (Settings → Appearance): translucent surfaces,
+  hairline highlights and softer transitions in the macOS/iOS visual language,
+  on top of the existing 6 accents + dark/light. Off by default; old configs
+  load unchanged.
 - **Sync failures from a malformed secret file now say so.** The push stage's
   `imports` is parsed by the platform before any script runs, so a duplicate
   key in `yiqiui/pinsight-secrets/github-sync.yml` killed the stage with
