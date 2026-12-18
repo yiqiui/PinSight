@@ -155,6 +155,72 @@ pub fn flatten(fg: egui::Color32, bg: egui::Color32) -> egui::Color32 {
     )
 }
 
+/// Opaque, pre-blended colours for the liquid-glass look. egui paints our
+/// hand-drawn cards straight from `Palette`, so tinting only the stock widgets
+/// is invisible; these fields are what makes the toggle actually change the UI.
+#[derive(Debug, Clone, Copy)]
+pub struct GlassColors {
+    /// Card surface: a translucent white/dark sheet flattened over the page.
+    pub surface: egui::Color32,
+    pub surface_hover: egui::Color32,
+    /// Navigation rail and page background.
+    pub rail: egui::Color32,
+    pub page: egui::Color32,
+    /// Hairline highlight on raised surfaces (the "glass edge").
+    pub sheen: egui::Color32,
+    /// Accent-tinted glow drawn along the top edge of a glass card.
+    pub glow: egui::Color32,
+    /// Secondary label on glass: a frosted surface lifts the background, so
+    /// the weak text is darkened (lightened on dark) to keep WCAG AA.
+    pub weak_text: egui::Color32,
+}
+
+/// Blend a translucent foreground over an opaque background (premultiplied
+/// `Color32` channels, as egui's painter does).
+pub fn glass_over(fg: egui::Color32, bg: egui::Color32) -> egui::Color32 {
+    flatten(fg, bg)
+}
+
+/// Build the glass palette for one theme. The tints are deterministic and
+/// allocated once per theme — the repaint loop stays allocation-free.
+fn glass_colors(p: Palette) -> GlassColors {
+    // Light glass is a noticeably cooler, translucent sheet — not almost
+    // white over an already white card, which reads as "toggle does nothing".
+    // Dark glass lifts the card a full step so the frosted edge is obvious.
+    let (surface_a, rail_a, sheen_a, glow_a) = if p.dark {
+        (46, 20, 34, 40)
+    } else {
+        (228, 190, 255, 36)
+    };
+    let tint = if p.dark {
+        egui::Color32::from_rgb(0xE8, 0xF2, 0xFF)
+    } else {
+        // A blue-grey sheet over white produces a clearly cooler surface,
+        // like frosted glass over a neutral wallpaper.
+        egui::Color32::from_rgb(0xD8, 0xE6, 0xF8)
+    };
+    let surface = glass_over(with_alpha(tint, surface_a), p.card);
+    let surface_hover = glass_over(with_alpha(tint, surface_a + 12), p.card_hover);
+    let rail_tint = if p.dark {
+        egui::Color32::from_rgb(0xE8, 0xF2, 0xFF)
+    } else {
+        egui::Color32::from_rgb(0xE4, 0xEC, 0xF8)
+    };
+    GlassColors {
+        surface,
+        surface_hover,
+        rail: glass_over(with_alpha(rail_tint, rail_a), p.rail),
+        page: glass_over(with_alpha(rail_tint, rail_a / 2), p.bg),
+        sheen: with_alpha(egui::Color32::WHITE, sheen_a),
+        glow: with_alpha(p.accent, glow_a),
+        weak_text: if p.dark {
+            egui::Color32::from_rgb(0xB4, 0xC2, 0xD6)
+        } else {
+            egui::Color32::from_rgb(0x4B, 0x56, 0x69)
+        },
+    }
+}
+
 /// Resolved colours for one theme + accent combination.
 #[derive(Debug, Clone, Copy)]
 pub struct Palette {
@@ -166,6 +232,9 @@ pub struct Palette {
     /// Raised surface (cards, tiles).
     pub card: egui::Color32,
     pub card_hover: egui::Color32,
+    /// Liquid-glass surface tint (fully opaque) used by custom-painted cards.
+    /// `None` when the glass look is off.
+    pub glass: Option<GlassColors>,
     pub stroke: egui::Color32,
     pub stroke_strong: egui::Color32,
     pub text: egui::Color32,
@@ -189,6 +258,7 @@ impl Palette {
                 rail: egui::Color32::from_rgb(0x13, 0x17, 0x1E),
                 card: egui::Color32::from_rgb(0x18, 0x1D, 0x26),
                 card_hover: egui::Color32::from_rgb(0x1F, 0x26, 0x31),
+                glass: None,
                 stroke: egui::Color32::from_rgb(0x24, 0x2B, 0x37),
                 stroke_strong: egui::Color32::from_rgb(0x33, 0x3D, 0x4C),
                 text: egui::Color32::from_rgb(0xE8, 0xEC, 0xF3),
@@ -206,6 +276,7 @@ impl Palette {
                 rail: egui::Color32::from_rgb(0xFF, 0xFF, 0xFF),
                 card: egui::Color32::from_rgb(0xFF, 0xFF, 0xFF),
                 card_hover: egui::Color32::from_rgb(0xEF, 0xF3, 0xF9),
+                glass: None,
                 stroke: egui::Color32::from_rgb(0xE2, 0xE7, 0xEF),
                 stroke_strong: egui::Color32::from_rgb(0xC7, 0xCF, 0xDD),
                 text: egui::Color32::from_rgb(0x14, 0x18, 0x21),
@@ -225,6 +296,36 @@ impl Palette {
     /// `ThemeMode::System` automatically).
     pub fn current(ctx: &egui::Context, accent: Accent, custom: [u8; 3]) -> Self {
         Self::for_theme(ctx.theme(), accent, custom)
+    }
+
+    /// Same palette with the liquid-glass surface colours attached. Called
+    /// once per frame in the `ui()` path; all stock-widget styling is already
+    /// installed by [`apply`] from the same input.
+    pub fn with_glass(mut self) -> Self {
+        let g = glass_colors(self);
+        self.text_weak = g.weak_text;
+        self.glass = Some(g);
+        self
+    }
+
+    /// Surface tint for hand-painted cards. Falls back to the plain card
+    /// colour when the toggle is off.
+    pub fn surface(self) -> egui::Color32 {
+        self.glass.map(|g| g.surface).unwrap_or(self.card)
+    }
+
+    pub fn surface_hover(self) -> egui::Color32 {
+        self.glass
+            .map(|g| g.surface_hover)
+            .unwrap_or(self.card_hover)
+    }
+
+    pub fn page_fill(self) -> egui::Color32 {
+        self.glass.map(|g| g.page).unwrap_or(self.bg)
+    }
+
+    pub fn rail_fill(self) -> egui::Color32 {
+        self.glass.map(|g| g.rail).unwrap_or(self.rail)
     }
 }
 
@@ -506,6 +607,42 @@ mod tests {
                 delta
             );
         }
+    }
+
+    #[test]
+    fn glass_palette_changes_surfaces_and_keeps_text_readable() {
+        // The toggle used to only style egui's stock widgets, which the app
+        // barely uses — so it looked like a no-op. The surface colours our
+        // hand-painted cards actually read from must change, and stay legible.
+        for theme in [egui::Theme::Light, egui::Theme::Dark] {
+            let plain = Palette::for_theme(theme, Accent::Blue, [0, 0, 0]);
+            let glass = plain.with_glass();
+            let g = glass.glass.expect("with_glass attaches glass colours");
+            let d = luma(g.surface) - luma(plain.card);
+            assert!(
+                d.abs() > 6.0,
+                "{theme:?}: glass surface must visibly differ from plain card"
+            );
+            assert!(
+                contrast_ratio(plain.text, g.surface) >= AA_TEXT,
+                "{theme:?}: text must stay AA on glass surface"
+            );
+            assert!(
+                contrast_ratio(glass.text_weak, g.surface) >= AA_TEXT,
+                "{theme:?}: weak text must stay AA on glass surface"
+            );
+            assert_ne!(g.surface, g.surface_hover, "hover state must be visible");
+        }
+    }
+
+    #[test]
+    fn plain_palette_does_not_tint_its_surfaces() {
+        let p = Palette::for_theme(egui::Theme::Light, Accent::Blue, [0, 0, 0]);
+        assert!(p.glass.is_none());
+        assert_eq!(p.surface(), p.card);
+        assert_eq!(p.surface_hover(), p.card_hover);
+        assert_eq!(p.page_fill(), p.bg);
+        assert_eq!(p.rail_fill(), p.rail);
     }
 
     const ACCENTS: [Accent; 6] = [

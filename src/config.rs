@@ -39,7 +39,7 @@ pub enum ClipboardMode {
 
 /// Which slice of the settings page is showing. Persisted so reopening the
 /// window lands where the user left off instead of back on Appearance.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SettingsTab {
     General,
