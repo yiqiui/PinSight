@@ -382,6 +382,11 @@ holds the API key. Under `pinsight mcp-http` (no window) the UI-backed tools (ca
 recording, `get_status`) fail at once with a clear message, while `ocr_image`, `ai_analyze` and
 `long_screenshot` keep working.
 
+**HTTP transport is authenticated.** `pinsight mcp-http` prints an `Authorization: Bearer …`
+token at startup; every `POST /mcp` must send it as a header (loopback `Host` only — cross-origin
+calls are blocked, no CORS). Settings → AI shows the token and a ready-to-paste `mcpServers`
+config with the header included. `GET /health` stays public for the Docker healthcheck.
+
 Example (JSON-RPC):
 
 ```json

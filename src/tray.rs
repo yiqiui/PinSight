@@ -171,10 +171,23 @@ pub fn icon_from_rgba(width: u32, height: u32, rgba: &[u8]) -> Option<HICON> {
 /// down has to be able to clear the slot again.
 static TRAY_STATE: Mutex<Option<TrayState>> = Mutex::new(None);
 
-/// `HICON`/`HWND` are plain pointers. They are only ever touched on the UI
-/// thread, which is what makes the static sound.
+/// A Win32 handle that must only be used on the UI thread that created it.
+///
+/// `HICON`/`HWND` are raw pointers with no thread affinity encoded in their
+/// type. `TrayState` lives in a process-wide `Mutex` only so the tray command
+/// channel can reach it; the handles themselves are created and destroyed in
+/// this module on the single UI thread, never dereferenced from another
+/// thread. This newtype makes that invariant explicit: unlike a bare
+/// `unsafe impl<T> Send + Sync`, it cannot be constructed generically from an
+/// arbitrary `T` elsewhere in the crate.
 #[derive(Clone, Copy)]
 struct Handle<T>(T);
+
+// SAFETY: `Handle` is private to this module and every instance is created
+// below from a handle obtained on the UI thread. All reads/writes of the
+// underlying pointer (`DestroyIcon`, `Shell_NotifyIconW`, `DefWindowProcW`)
+// happen in functions on that same thread. The `Mutex` only moves the wrapper
+// between threads; it never exposes the raw pointer outside this module.
 unsafe impl<T> Send for Handle<T> {}
 unsafe impl<T> Sync for Handle<T> {}
 
@@ -382,7 +395,11 @@ fn create_message_window() -> Option<HWND> {
             ..Default::default()
         };
         // A previous run in this process may have registered it already.
-        let _ = RegisterClassW(&wc);
+        if RegisterClassW(&wc) == 0 {
+            // Without a registered class CreateWindowW fails and the tray icon
+            // silently never appears. Make that diagnosable instead.
+            tracing::error!("RegisterClassW failed for the PinSight tray window class");
+        }
 
         CreateWindowExW(
             WINDOW_EX_STYLE::default(),

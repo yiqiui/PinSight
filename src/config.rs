@@ -664,6 +664,10 @@ pub struct UiPrefs {
     pub onboarding_done: bool,
     /// Enable the v2 home layout (action-first). Can be turned off to fall back.
     pub home_layout_v2: bool,
+    /// Liquid-glass surfaces: translucent cards, soft highlights and macOS/iOS
+    /// style depth. Off by default so the classic flat look stays available.
+    #[serde(default)]
+    pub liquid_glass: bool,
     /// Inner size of the main window from the last session, in logical points.
     ///
     /// Every desktop app whose window is the primary surface remembers how big
@@ -681,6 +685,7 @@ impl Default for UiPrefs {
         Self {
             onboarding_done: false,
             home_layout_v2: true,
+            liquid_glass: false,
             window_size: None,
         }
     }
@@ -1686,7 +1691,16 @@ impl Config {
         // is atomic on a single volume, so a crash or power loss mid-write can
         // no longer leave a half-written config that the next launch would fail
         // to parse and silently discard — which would wipe every setting.
-        write_json_atomic(&path, &text)
+        let result = write_json_atomic(&path, &text);
+        // The config holds API keys, proxy passwords and upload tokens. On Unix
+        // the default umask (often 022) would leave them readable by every
+        // local user; restrict both the live file and its backup to the owner.
+        crate::security::restrict_owner_only(&path);
+        let backup = path.with_extension("json.bak");
+        if backup.exists() {
+            crate::security::restrict_owner_only(&backup);
+        }
+        result
     }
 
     pub fn ensure_save_dir(&self) -> std::io::Result<PathBuf> {

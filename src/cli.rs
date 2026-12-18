@@ -1031,6 +1031,7 @@ its state at GET /health. It binds to loopback only.
     )
     .with_context(|| format!("cannot listen on 127.0.0.1:{port}"))?;
     println!("MCP HTTP endpoint: {}", http.url());
+    println!("Authorization:     {}", http.auth_header());
     println!("health:            http://127.0.0.1:{}/health", http.port);
     println!("Ctrl+C to stop.");
     loop {

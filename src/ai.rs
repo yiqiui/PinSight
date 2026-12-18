@@ -178,10 +178,29 @@ fn is_local_endpoint(base_url: &str) -> bool {
 /// Whether these settings can actually run: a model, a URL, and a key unless
 /// the endpoint is local.
 pub fn is_usable(base_url: &str, api_key: &str, model: &str) -> bool {
-    if !base_url.trim().starts_with("http") || model.trim().is_empty() {
+    let base = base_url.trim();
+    if model.trim().is_empty() || !base.starts_with("http") {
         return false;
     }
-    !api_key.trim().is_empty() || is_local_endpoint(base_url)
+    // A remote `http://` endpoint would send the API key and the screenshot in
+    // clear text. Localhost is fine (mock servers, Ollama, LM Studio); anything
+    // else must use TLS.
+    if base.starts_with("http://") && !is_local_endpoint(base) {
+        return false;
+    }
+    !api_key.trim().is_empty() || is_local_endpoint(base)
+}
+
+/// Human-readable reason an endpoint is refused, for the settings page tooltip.
+pub fn url_problem(base_url: &str) -> Option<&'static str> {
+    let base = base_url.trim();
+    if !base.starts_with("http") {
+        return Some("Use an http:// or https:// URL");
+    }
+    if base.starts_with("http://") && !is_local_endpoint(base) {
+        return Some("Remote http:// is insecure — use https://");
+    }
+    None
 }
 
 /// The `/chat/completions` URL for a base URL. Accepts a base (`…/v1`), a full

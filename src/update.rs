@@ -113,12 +113,10 @@ pub fn platform_key() -> &'static str {
 }
 
 /// Proxy URL derived from the settings, or `None` for a direct connection.
+/// No credentials are embedded. The password used to be interpolated into
+/// this string, which could leak into error chains/logs; it is now passed to
+/// reqwest via `Proxy::basic_auth` instead (see `client`).
 pub(crate) fn proxy_url(cfg: &Config) -> Option<String> {
-    let auth = if cfg.proxy_user.trim().is_empty() {
-        String::new()
-    } else {
-        format!("{}:{}@", cfg.proxy_user.trim(), cfg.proxy_password.trim())
-    };
     match cfg.proxy_mode {
         ProxyMode::None => None,
         ProxyMode::System => ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"]
@@ -130,7 +128,7 @@ pub(crate) fn proxy_url(cfg: &Config) -> Option<String> {
             if server.is_empty() {
                 None
             } else {
-                Some(format!("http://{auth}{server}:{}", cfg.proxy_port))
+                Some(format!("http://{server}:{}", cfg.proxy_port))
             }
         }
         ProxyMode::Socks5 => {
@@ -138,7 +136,7 @@ pub(crate) fn proxy_url(cfg: &Config) -> Option<String> {
             if server.is_empty() {
                 None
             } else {
-                Some(format!("socks5://{auth}{server}:{}", cfg.proxy_port))
+                Some(format!("socks5://{server}:{}", cfg.proxy_port))
             }
         }
     }
@@ -157,7 +155,17 @@ fn client(cfg: &Config, total_timeout: Option<Duration>) -> reqwest::blocking::C
         }
         _ => {
             if let Some(url) = proxy_url(cfg) {
-                if let Ok(p) = reqwest::Proxy::all(&url) {
+                let mut p = reqwest::Proxy::all(&url);
+                // Credentials travel in a header, not in the URL, so they
+                // cannot surface in a `reqwest` error's Display output.
+                if !cfg.proxy_user.trim().is_empty() {
+                    if let Ok(proxy) = p.as_mut() {
+                        *proxy = proxy
+                            .clone()
+                            .basic_auth(cfg.proxy_user.trim(), cfg.proxy_password.trim());
+                    }
+                }
+                if let Ok(p) = p {
                     b = b.proxy(p);
                 }
             }
@@ -531,6 +539,27 @@ pub fn download_dir() -> PathBuf {
 /// binary, so the caller can offer to install from it.
 pub fn extract(archive: &Path, dest: &Path) -> Result<PathBuf, String> {
     std::fs::create_dir_all(dest).map_err(|e| e.to_string())?;
+    // Reject archives containing `..`, absolute paths or drive prefixes
+    // *before* extracting: the sha256 check only guarantees the bytes match
+    // the release manifest, not that the manifest itself is trustworthy.
+    let list = std::process::Command::new("tar")
+        .arg("-tf")
+        .arg(archive)
+        .output()
+        .map_err(|e| format!("tar not available: {e}"))?;
+    if !list.status.success() {
+        return Err(format!(
+            "cannot list archive: {}",
+            String::from_utf8_lossy(&list.stderr)
+        ));
+    }
+    let names = String::from_utf8_lossy(&list.stdout);
+    if let Some(bad) = names
+        .lines()
+        .find(|n| crate::security::path_escapes_dest(n, dest))
+    {
+        return Err(format!("archive contains an unsafe path: {bad}"));
+    }
     let status = std::process::Command::new("tar")
         .arg("-xf")
         .arg(archive)
@@ -627,6 +656,18 @@ fn verify_asset(
     }
 }
 
+/// Make a path safe to embed inside `set "VAR=<value>"` in a batch file.
+/// Windows paths cannot contain these characters in real files anyway, so
+/// dropping them cannot break a legitimate update.
+#[cfg(windows)]
+fn sanitize_bat_path(path: &std::path::Path) -> String {
+    path.display()
+        .to_string()
+        .chars()
+        .filter(|c| !matches!(c, '"' | '%' | '&' | '|' | '<' | '>' | '^'))
+        .collect()
+}
+
 /// Replace the running executable with the freshly extracted build and restart.
 ///
 /// Windows refuses to overwrite a running image, so a detached batch file waits
@@ -663,8 +704,11 @@ pub fn install_and_restart(source_dir: &Path) -> Result<(), String> {
          :cleanup\r\n\
          rmdir /S /Q \"%SRC%\"\r\n\
          (goto) 2>nul & del \"%~f0\"\r\n",
-        src = source_dir.display(),
-        dst = install_dir.display()
+        // A path containing `"` would break out of the `set "SRC=..."`
+        // assignment and inject arbitrary batch commands. Strip characters
+        // cmd treats specially inside a quoted assignment.
+        src = sanitize_bat_path(source_dir),
+        dst = sanitize_bat_path(&install_dir)
     );
     std::fs::write(&bat, script).map_err(|e| e.to_string())?;
 

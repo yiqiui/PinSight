@@ -40,13 +40,6 @@ pub enum RecordUpdate {
     Cancelled,
 }
 
-/// Set by the low-level keyboard hook while a recording runs. A watcher thread
-/// bridges it onto the active job's `stop` flag, so Esc ends the recording even
-/// when the status pill has lost focus to the window being recorded — the
-/// status pill is a separate window and only sees keys while it is focused.
-#[cfg(windows)]
-static STOP_HIT: AtomicBool = AtomicBool::new(false);
-
 /// Watch for Esc while a recording runs. Same mechanism as the long-screenshot
 /// watcher: a `WH_KEYBOARD_LL` hook is the only thing that sees the key while
 /// another window is in the foreground.
@@ -65,7 +58,7 @@ fn spawn_stop_watcher(stop: Arc<AtomicBool>, done: Arc<AtomicBool>) {
                 let kb = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
                 let msg = wparam.0 as u32;
                 if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) && kb.vkCode == VK_ESCAPE.0 as u32 {
-                    STOP_HIT.store(true, Ordering::Relaxed);
+                    crate::hook_stop::signal();
                 }
             }
             CallNextHookEx(None, code, wparam, lparam)
@@ -75,6 +68,7 @@ fn spawn_stop_watcher(stop: Arc<AtomicBool>, done: Arc<AtomicBool>) {
     std::thread::Builder::new()
         .name("pinsight-record-esc".into())
         .spawn(move || {
+            crate::hook_stop::bind(stop.clone());
             unsafe {
                 let hook: HHOOK =
                     SetWindowsHookExW(WH_KEYBOARD_LL, Some(key_hook), None, 0).unwrap_or_default();
@@ -84,8 +78,7 @@ fn spawn_stop_watcher(stop: Arc<AtomicBool>, done: Arc<AtomicBool>) {
                     // Esc pressed, or the job already ended another way (the
                     // pill's stop button, the time limit, MCP): either way the
                     // hook has no reason to stay installed.
-                    if STOP_HIT.swap(false, Ordering::Relaxed) || stop.load(Ordering::Relaxed) {
-                        stop.store(true, Ordering::Relaxed);
+                    if stop.load(Ordering::Relaxed) {
                         break;
                     }
                     if done.load(Ordering::Relaxed) {
@@ -236,8 +229,6 @@ pub fn start(
     let pause_thread = pause.clone();
     // Esc ends the recording from anywhere, even while the recorded window has
     // focus and the status pill is not the active window.
-    #[cfg(windows)]
-    STOP_HIT.store(false, Ordering::Relaxed);
     #[cfg(windows)]
     spawn_stop_watcher(stop.clone(), done.clone());
     let stem = crate::naming::sanitize(&crate::naming::expand(&options.template, &options.title));
