@@ -571,9 +571,14 @@ pub fn scaled(ui: &Ui, px: f32) -> f32 {
 
 /// A card surface with padding, used for grouped content.
 pub fn card<R>(ui: &mut Ui, palette: &Palette, add: impl FnOnce(&mut Ui) -> R) -> R {
-    egui::Frame::NONE
-        .fill(palette.card)
-        .stroke(Stroke::new(1.0, palette.stroke))
+    let glass_fill = palette.surface();
+    let glass_edge = palette
+        .glass
+        .map(|g| Stroke::new(1.0, g.sheen))
+        .unwrap_or_else(|| Stroke::new(1.0, palette.stroke));
+    let inner = egui::Frame::NONE
+        .fill(glass_fill)
+        .stroke(glass_edge)
         .corner_radius(14)
         .inner_margin(egui::Margin::symmetric(16, 14))
         .show(ui, |ui| {
@@ -582,7 +587,15 @@ pub fn card<R>(ui: &mut Ui, palette: &Palette, add: impl FnOnce(&mut Ui) -> R) -
             ui.set_min_width(width);
             add(ui)
         })
-        .inner
+        .inner;
+    if let Some(g) = palette.glass {
+        // The highlight reads as the bevel of a real glass pane; it sits on
+        // the frame border, never over the text.
+        let rect = ui.max_rect();
+        let top = Rect::from_min_max(rect.min, Pos2::new(rect.max.x, rect.min.y + 1.0));
+        ui.painter().rect_filled(top, 14.0, g.glow);
+    }
+    inner
 }
 
 /// A large clickable tile: icon plate, title, description and shortcut badge.
@@ -611,9 +624,9 @@ pub fn action_tile(
 
     let hovered = response.hovered();
     let bg = if hovered {
-        palette.card_hover
+        palette.surface_hover()
     } else {
-        palette.card
+        palette.surface()
     };
     let border = if hovered {
         with_alpha(palette.accent, 190)
@@ -951,8 +964,17 @@ pub fn nav_button_with_tip(
     selected: bool,
     tooltip: &str,
 ) -> Response {
+    // `allocate_exact_size` derives its widget id from the current layout
+    // cursor. On the very first frame the rail's height can settle after the
+    // font atlas loads, shifting that cursor and giving the same visual button
+    // a different id from the one the pointer press hit — the click is dropped
+    // and the user has to click again. Allocating the rect without sense and
+    // then calling `interact` with an id keyed to the stable label makes press
+    // and release agree across frames.
     let width = ui.available_width();
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 60.0), Sense::click());
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 60.0), Sense::hover());
+    let id = ui.make_persistent_id(("pinsight-nav", label));
+    let response = ui.interact(rect, id, Sense::click());
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     let response = response.on_hover_text(tooltip);
     response.widget_info(|| {
@@ -983,7 +1005,12 @@ pub fn nav_button_with_tip(
         );
         ui.painter().rect_filled(bar, 1.5, palette.accent);
     } else if hovered {
-        ui.painter().rect_filled(pill, 12.0, palette.card_hover);
+        ui.painter()
+            .rect_filled(pill, 12.0, palette.surface_hover());
+    }
+    if let Some(g) = palette.glass {
+        ui.painter()
+            .rect_stroke(pill, 12.0, Stroke::new(1.0, g.sheen), StrokeKind::Inside);
     }
     let color = if selected {
         palette.accent
@@ -1161,9 +1188,12 @@ pub fn segmented<T: PartialEq + Copy>(
         } else {
             palette.text_weak
         };
-        let galley = ui
-            .painter()
-            .layout_no_wrap(options[i].1.to_owned(), font.clone(), color);
+        let galley = ui.painter().layout_job(egui::text::LayoutJob::simple(
+            options[i].1.to_owned(),
+            font.clone(),
+            color,
+            (w - 12.0).max(1.0),
+        ));
         ui.painter().galley(
             Pos2::new(
                 cell.center().x - galley.size().x * 0.5,
@@ -1180,6 +1210,15 @@ pub fn segmented<T: PartialEq + Copy>(
     picked
 }
 
+/// Scale factor that keeps a row of tabs inside `available` without wrapping.
+/// Pure so the 9-tab / 16 pt regression can be unit-tested without a renderer.
+fn tab_fit_scale(natural_total: f32, available: f32) -> f32 {
+    if natural_total <= 0.0 || available <= 0.0 {
+        return 1.0;
+    }
+    (available / natural_total).min(1.0)
+}
+
 /// A full-width tab strip with an accent underline.
 ///
 /// Eight pill cells in a 700 px row turn into visual soup: the container plate
@@ -1194,7 +1233,6 @@ pub fn tabs<T: PartialEq + Copy>(
 ) -> Option<T> {
     let mut picked = None;
     let height = 40.0;
-    let font = egui::FontId::proportional(body_size(ui) * 0.98);
     let full = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(Vec2::new(full, height), Sense::hover());
 
@@ -1205,14 +1243,30 @@ pub fn tabs<T: PartialEq + Copy>(
         Stroke::new(1.0, palette.stroke),
     );
 
-    let galleys: Vec<_> = options
+    // Nine tabs have to fit one row at every font size. Compute the natural
+    // width first; when it overflows, scale the *font* down to fit rather than
+    // shrinking the cells (which wrapped each label onto two lines at 16 pt)
+    // or letting the last tabs spill under the card below.
+    let base_size = body_size(ui) * 0.98;
+    let natural: Vec<f32> = options
         .iter()
         .map(|(_, label)| {
             ui.painter()
-                .layout_no_wrap((*label).to_owned(), font.clone(), palette.text)
+                .layout_no_wrap(
+                    (*label).to_owned(),
+                    egui::FontId::proportional(base_size),
+                    palette.text,
+                )
+                .size()
+                .x
+                + 20.0
         })
         .collect();
-    let widths: Vec<f32> = galleys.iter().map(|g| g.size().x + 26.0).collect();
+    let total: f32 = natural.iter().sum();
+    let fit = tab_fit_scale(total, full);
+    let font_size = base_size * fit;
+    let font = egui::FontId::proportional(font_size);
+    let widths: Vec<f32> = natural.iter().map(|w| w * fit).collect();
 
     let mut x = rect.left();
     for (i, (value, _)) in options.iter().enumerate() {
@@ -2506,5 +2560,20 @@ mod tests {
             Some(Action::Ai),
             "a disabled AI pill routes to its settings instead of swallowing the click"
         );
+    }
+
+    #[test]
+    fn nine_tabs_fit_at_large_font_without_wrapping() {
+        // 9 tabs × ~90 px natural width at 16 pt = 810 px, wider than the
+        // 720 px settings column. The scale must shrink to fit, and must be
+        // exactly 1.0 when there is room (no gratuitous shrinking).
+        assert!((tab_fit_scale(810.0, 720.0) - 720.0 / 810.0).abs() < 1e-4);
+        assert_eq!(tab_fit_scale(600.0, 720.0), 1.0);
+        // Degenerate inputs must never produce a negative or infinite scale.
+        assert_eq!(tab_fit_scale(0.0, 720.0), 1.0);
+        assert_eq!(tab_fit_scale(100.0, 0.0), 1.0);
+        // At the fitted scale the whole row fits.
+        let scale = tab_fit_scale(810.0, 720.0);
+        assert!(810.0 * scale <= 720.0 + 0.01);
     }
 }
