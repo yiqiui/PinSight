@@ -10,6 +10,9 @@ All notable changes to PinSight are documented here. The format follows
 >
 > **中文:** v0.15.0 是界面与能力的大版本：全新图标与自绘标题栏、标注图层管理、三种 AI 协议（Claude / Gemini / OpenAI 兼容）、无头 MCP + Docker、Linux 原生安装包，以及大量细节、安全与同步修复。以下改动均已包含在此版本中。
 
+### Changed
+- **Idle memory optimisations.** Embedded UI font faces are now memory-mapped instead of copied into the process heap, and Windows trims the working set a second time shortly after startup (then every 45 s) so lazily faulted-in GPU-driver pages are returned. Both READMEs now state what the ~140 MB idle RSS actually is (mostly shared GL-driver/font pages, not private memory), and the Chinese comparison's "feature completeness" is rated ★★★★★ to match the shipped feature table.
+
 ### Added
 - **Annotation layer management / 标注图层管理**: Each mark now has a layer with visibility, lock and stacking order. A new Layers panel lists all marks (newest first) with show/hide, lock, move up/down and delete; hidden marks are excluded from copy/save output, and layer state survives undo/redo. Pure `LayerStack` logic is covered by unit tests. / 每个标注现在都有图层（可见性、锁定、层级顺序）。新的图层面板按时间倒序列出所有标注，支持显示/隐藏、锁定、上下移动与删除；隐藏标注不进入复制/保存，图层状态可撤销/重做，并有纯逻辑单测覆盖。
 - **Three AI wire protocols / 三种 AI 协议**: Claude, Gemini and everything OpenAI-compatible. The vision client dispatches on provider — `openai` (OpenAI, DeepSeek, Grok, OpenRouter, Qwen-VL, GLM-4V, Kimi, SiliconFlow, Ollama/LM Studio), `anthropic` (`POST {base}/messages`), `google` (`generateContent`) — each with its own request/response parser. The provider dropdown, a separate protocol row, `pinsight ai --provider` and the MCP `ai_analyze` `provider`/`model` arguments all drive it; tests pin each protocol's wire shape. / 新增 Claude、Gemini 与所有 OpenAI 兼容协议。视觉客户端按 provider 分发：openai（OpenAI、DeepSeek、Grok、OpenRouter、Qwen-VL、GLM-4V、Kimi、SiliconFlow、Ollama/LM Studio）、anthropic（`POST {base}/messages`）、google（`generateContent`），各有独立请求与响应解析。设置页 provider 下拉、独立协议行、CLI 与 MCP 参数均可指定；测试锁定每种协议的报文格式。

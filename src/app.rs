@@ -424,6 +424,10 @@ pub struct PinSightApp {
     pins_sub: PinsSub,
     /// When the process started, for the one-shot idle working-set trim.
     started: std::time::Instant,
+    /// Number of startup working-set trims already done (0, 1 or 2).
+    #[cfg(windows)]
+    startup_trims: u8,
+    #[cfg(windows)]
     last_trim: std::time::Instant,
     tr: Translator,
     mcp_handle: Option<McpHandle>,
@@ -759,6 +763,9 @@ impl PinSightApp {
             controls_sub: ControlsSub::Global,
             pins_sub: PinsSub::Display,
             started: std::time::Instant::now(),
+            #[cfg(windows)]
+            startup_trims: 0,
+            #[cfg(windows)]
             last_trim: std::time::Instant::now(),
             save_dir_draft: config.save_dir.display().to_string(),
             name_template_draft: config.name_template.clone(),
@@ -11704,28 +11711,35 @@ impl eframe::App for PinSightApp {
         crate::tray::poll_events();
         self.handle_close_request(&ctx);
 
-        // Startup is allocation-heavy (fonts, icon atlas, GL warm-up); the
-        // first trim runs once that has settled. After that the working set is
-        // re-trimmed on a slow cadence: the UI fonts are memory-mapped, so
-        // glyph pages fault back in during use and would otherwise accumulate
-        // again, leaving an idle tray process sitting on tens of MB. A 45 s
-        // cadence keeps it lean at the cost of one cheap wake-up.
+        // Windows only: startup is allocation-heavy (fonts, icon atlas, GL
+        // warm-up), and the driver lazily faults in GPU-driver pages on the
+        // first real paint. A single early trim leaves an idle tray process
+        // holding tens of MB that will never be touched again, so do one trim
+        // after the first paint settles and a second shortly after, then fall
+        // back to a slow 45 s cadence. On macOS/Linux `trim_working_set` is a
+        // no-op (the OS manages reclaim itself), so nothing is scheduled here.
+        #[cfg(windows)]
         {
             let interval = std::time::Duration::from_secs(45);
-            let startup_settle = std::time::Duration::from_secs(8);
+            let first_at = std::time::Duration::from_secs(8);
+            let second_at = std::time::Duration::from_secs(15);
             let elapsed = self.started.elapsed();
-            if elapsed < startup_settle {
-                // Keep the loop alive until the first trim is due.
-                ctx.request_repaint_after(startup_settle - elapsed);
-            }
-            let since_trim = self.last_trim.elapsed();
-            if elapsed >= startup_settle && since_trim >= interval {
+            // Exactly one extra trim shortly after the first one.
+            let due_second = self.startup_trims == 1 && elapsed >= second_at;
+            if elapsed >= first_at && (self.last_trim.elapsed() >= interval || due_second) {
                 self.last_trim = std::time::Instant::now();
+                self.startup_trims += 1;
                 util::trim_working_set();
-            } else if elapsed >= startup_settle {
-                let wait = interval - since_trim;
-                ctx.request_repaint_after(wait.max(std::time::Duration::from_millis(250)));
             }
+            // Keep the loop alive until the next trim is due.
+            let next = if elapsed < first_at {
+                first_at - elapsed
+            } else if self.startup_trims < 2 && elapsed < second_at {
+                second_at - elapsed
+            } else {
+                interval.saturating_sub(self.last_trim.elapsed())
+            };
+            ctx.request_repaint_after(next.max(std::time::Duration::from_millis(250)));
         }
 
         let mut p = Palette::current(&ctx, self.config.accent, self.config.accent_custom);
