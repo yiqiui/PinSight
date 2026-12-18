@@ -1,127 +1,103 @@
 # -*- coding: utf-8 -*-
-"""Generate the PinSight app icon set (v8 — paper-cut mantis, imported artwork).
+"""Generate the PinSight app icon set (v9 — Claude-warm viewfinder).
 
-v8 replaces the procedural drawing with a hand-picked paper-cut mantis
-artwork (green mantis holding a dashed screenshot selection, camera pendant,
-viewfinder brackets) supplied as `scripts/icon_artwork_src.png`.  The script
-extracts the green cut-paper marks from the source (chroma-keyed on green
-dominance), composites them onto an off-white rounded plate and exports
-assets/icon.png, icon.ico, tray.ico.
+v9 replaces the paper-cut mantis with a bold, minimal viewfinder glyph:
+four rounded capture brackets wrapped around a lens ring. This reads as
+"screenshot" at any size and matches the flat, single-accent look of modern
+developer-tool icons. Palette is warm terracotta on cream, in the spirit of
+Claude's visual language.
 
-The plate is now LIGHT (luminance ~240) with DARK green marks — the inverse
-of v6/v7 — so src/app.rs glyph() gained an invert branch keyed on the plate's
-border luminance to keep the White tray style working.
+No external artwork is required: everything is drawn procedurally at 1024px
+and downsampled. Small sizes (<=32px) use a simplified silhouette variant so
+the viewfinder stays legible in the tray.
 
-Outputs: assets/icon.png, icon.ico, tray.ico.
+Outputs: assets/icon.png, assets/icon.ico, assets/tray.ico,
+assets/icon_glyph.png. The .ico files are written as classic BMP/DIB entries
+because the Windows runtime reads them via CreateIconFromResourceEx, which
+rejects PNG-compressed ICO entries.
 
-tray.ico stays in the legacy BMP/DIB format because the runtime reads it via
-CreateIconFromResourceEx, which rejects PIL's PNG-compressed ICO entries.
+Glyph polarity for the white tray style: the plate is dark (lum ~115) and the
+marks are cream (lum ~250), so src/app.rs keeps the bright marks as white.
 """
 
 import os
 import struct
 
-from PIL import Image, ImageChops, ImageDraw, ImageFilter
+from PIL import Image, ImageDraw
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ASSETS = os.path.normpath(os.path.join(HERE, "..", "assets"))
-SRC = os.path.join(HERE, "icon_artwork_src.png")
 
-S = 1024  # master canvas (supersample); every size is box-filtered from this
+S = 1024  # master canvas; every output is box/lanczos-filtered from this
 
-PLATE_TOP = (246, 248, 249)   # off-white paper, top
-PLATE_BOT = (233, 237, 239)   # slightly darker at the bottom
-PLATE_EDGE = (214, 219, 222)  # thin plate border
-
-
-def extract_marks():
-    """Chroma-key the green cut-paper artwork off its light background.
-
-    Returns (rgba_image, alpha_mask).  Green dominance (G - max(R, B)) drives
-    the mask; the soft ramp keeps the anti-aliased paper edges.
-    """
-    im = Image.open(SRC).convert("RGB")
-    r, g, b = im.split()
-    d1 = ImageChops.subtract(g, r)
-    d2 = ImageChops.subtract(g, b)
-    diff = ImageChops.lighter(d1, d2)
-    # 0 below 10, 255 above 34, linear ramp between
-    mask = diff.point(lambda v: 0 if v < 10 else (255 if v > 34 else int((v - 10) / 24 * 255)))
-    bbox = mask.getbbox()
-    im = im.crop(bbox)
-    mask = mask.crop(bbox)
-    return im, mask
+CREAM = (255, 250, 242, 255)    # marks on the plate
+PLATE_TOP = (201, 104, 63, 255)   # terracotta, top
+PLATE_BOT = (170, 78, 45, 255)    # terracotta, bottom
+RIM = (226, 150, 116, 255)        # subtle plate rim
+SIL = (255, 250, 242, 255)        # small-size silhouette marks
 
 
-def rounded_plate():
-    """Off-white rounded-square plate with a soft gradient and thin border."""
-    r = int(S * 0.225)
-    g = Image.new("RGBA", (S, S), PLATE_TOP)
-    mask = Image.new("L", (S, S))
-    dm = ImageDraw.Draw(mask)
-    for y in range(S):
-        dm.line([(0, y), (S, y)], fill=int(255 * (y / S)))
-    plate = Image.composite(Image.new("RGBA", (S, S), PLATE_BOT), g, mask)
-    rim = max(2, int(S * 0.010))
-    ImageDraw.Draw(plate).rounded_rectangle(
-        [rim, rim, S - 1 - rim, S - 1 - rim], radius=r, outline=PLATE_EDGE, width=rim)
-    clip = Image.new("L", (S, S), 0)
-    ImageDraw.Draw(clip).rounded_rectangle([0, 0, S - 1, S - 1], radius=r, fill=255)
+def squircle(radius_ratio=0.225):
+    m = Image.new("L", (S, S), 0)
+    ImageDraw.Draw(m).rounded_rectangle(
+        [0, 0, S - 1, S - 1], radius=int(S * radius_ratio), fill=255)
+    return m
+
+
+def plate():
+    gradient = Image.composite(
+        Image.new("RGBA", (S, S), PLATE_BOT),
+        Image.new("RGBA", (S, S), PLATE_TOP),
+        Image.linear_gradient("L").resize((S, S)),
+    )
     out = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-    out.paste(plate, (0, 0), clip)
+    out.paste(gradient, (0, 0), squircle())
+    rim_w = max(3, int(S * 0.006))
+    ImageDraw.Draw(out).rounded_rectangle(
+        [rim_w * 2, rim_w * 2, S - 1 - rim_w * 2, S - 1 - rim_w * 2],
+        radius=int(S * 0.215), outline=RIM, width=rim_w)
     return out
 
 
+def capsule(d, p1, p2, width, fill):
+    d.line([p1, p2], fill=fill, width=width)
+    r = width / 2
+    for x, y in (p1, p2):
+        d.ellipse([x - r, y - r, x + r, y + r], fill=fill)
+
+
+def draw_glyph(d, margin=0.24, length=0.30, stroke=0.078, solid=False):
+    """Four rounded capture brackets + a centred lens ring."""
+    a, b = int(S * margin), int(S * (1 - margin))
+    ln, w = int(S * length), int(S * stroke)
+    fill = SIL if solid else CREAM
+    for x, sx in ((a, 1), (b, -1)):
+        for y, sy in ((a, 1), (b, -1)):
+            capsule(d, (x, y), (x + sx * ln, y), w, fill)
+            capsule(d, (x, y), (x, y + sy * ln), w, fill)
+    cx = cy = S // 2
+    R = int(S * (0.164 if solid else 0.155))
+    ring = int(S * (0.078 if solid else 0.070))
+    d.ellipse([cx - R, cy - R, cx + R, cy + R], outline=fill, width=ring)
+    r = int(S * 0.05)
+    d.ellipse([cx - r, cy - r, cx + r, cy + r], fill=fill)
+
+
 def master():
-    img = rounded_plate()
-    art, mask = extract_marks()
-    # fit the artwork into ~78% of the plate, centred
-    target = int(S * 0.78)
-    s = min(target / art.width, target / art.height)
-    art = art.resize((max(1, int(art.width * s)), max(1, int(art.height * s))), Image.LANCZOS)
-    mask = mask.resize(art.size, Image.LANCZOS)
-    x = (S - art.width) // 2
-    y = (S - art.height) // 2
-    # faint paper-cut drop shadow so the marks sit "on" the plate
-    sh = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-    sh_mask = mask.filter(ImageFilter.GaussianBlur(S * 0.008))
-    sh.paste((24, 62, 52, 70), (x + int(S * 0.012), y + int(S * 0.014)), sh_mask)
-    img = Image.alpha_composite(img, sh)
-    layer = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-    layer.paste(art, (x, y), mask)
-    return Image.alpha_composite(img, layer)
+    img = plate()
+    draw_glyph(ImageDraw.Draw(img))
+    return img
 
 
 def master_small():
-    """Solid-silhouette variant for tray-sized icons (<= 32 px).
-
-    The paper-cut interior texture dissolves into noise at that scale, so the
-    small variant fills the (dilated) silhouette with one flat green and keeps
-    only the outline: plate + mantis + selection frame, still readable at 16px.
-    """
-    img = rounded_plate()
-    art, mask = extract_marks()
-    target = int(S * 0.80)
-    s = min(target / art.width, target / art.height)
-    art = art.resize((max(1, int(art.width * s)), max(1, int(art.height * s))), Image.LANCZOS)
-    mask = mask.resize(art.size, Image.LANCZOS)
-    # dilate + fill holes: silhouette only, one flat green
-    solid = mask.filter(ImageFilter.MaxFilter(15)).filter(ImageFilter.MinFilter(7))
-    solid = solid.point(lambda v: 255 if v > 128 else 0)
-    layer = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-    layer.paste((22, 104, 86, 255), (0, 0), solid)
-    x = (S - art.width) // 2
-    y = (S - art.height) // 2
-    img.paste(layer, (x, y), layer)
+    """Simplified high-contrast variant for tray-sized icons (<= 32 px)."""
+    img = plate()
+    draw_glyph(ImageDraw.Draw(img), margin=0.22, length=0.31, stroke=0.092, solid=True)
     return img
 
 
 def dib_entry(img):
-    """One classic (BMP/DIB) icon image for `CreateIconFromResourceEx`.
-
-    PIL writes PNG-compressed ICO entries by default, which
-    `CreateIconFromResourceEx` rejects — hence the hand-assembled DIB.
-    """
+    """One classic (BMP/DIB) icon image for CreateIconFromResourceEx."""
     w, h = img.size
     rgba = img.convert("RGBA")
     pixels = bytearray()
@@ -152,34 +128,26 @@ def write_ico(path, images):
         ))
         data += entry
         offset += len(entry)
-    header = struct.pack("<HHH", 0, 1, len(images))
     with open(path, "wb") as f:
-        f.write(header + b"".join(entries) + bytes(data))
+        f.write(struct.pack("<HHH", 0, 1, len(images)) + b"".join(entries) + bytes(data))
 
 
 def build():
     m = master()
     ms = master_small()
-    icon_sizes = [16, 24, 32, 48, 64, 128, 256]
-    tray_sizes = [16, 20, 24, 32]
 
-    def at(s):
-        return m.resize((s, s), Image.LANCZOS)
-
-    def at_small(s):
-        return ms.resize((s, s), Image.LANCZOS)
+    def at(s, small=False):
+        return (ms if small else m).resize((s, s), Image.LANCZOS)
 
     m.resize((512, 512), Image.LANCZOS).save(os.path.join(ASSETS, "icon.png"))
-    # dedicated source for the White tray glyph: the solid silhouette keeps
-    # its shape when thresholded, the textured artwork would turn to noise
+    # source for the white tray glyph: high-contrast silhouette thresholds cleanly
     ms.resize((64, 64), Image.LANCZOS).save(os.path.join(ASSETS, "icon_glyph.png"))
-    # small sizes use the solid-silhouette variant, the rest the full artwork
     write_ico(os.path.join(ASSETS, "icon.ico"),
-              [at_small(16), at_small(24), at_small(32)]
+              [at(s, small=True) for s in (16, 24, 32)]
               + [at(s) for s in (48, 64, 128, 256)])
     write_ico(os.path.join(ASSETS, "tray.ico"),
-              [at_small(s) for s in tray_sizes])
-    print("icon.png / icon.ico / tray.ico written to", ASSETS)
+              [at(s, small=True) for s in (16, 20, 24, 32)])
+    print("icon.png / icon.ico / tray.ico / icon_glyph.png written to", ASSETS)
 
 
 if __name__ == "__main__":

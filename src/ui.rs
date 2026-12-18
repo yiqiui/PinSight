@@ -474,10 +474,9 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             line((15.0, 20.0), (21.0, 20.0));
         }
         Icon::Ai => {
-            // "Mantis compound eye + sparkle": a brand-native AI mark. The
-            // two oval eyes echo the paper-cut mantis logo, while the
-            // four-point star keeps the universal "ask a model" meaning. Only
-            // the AI action uses this; other tools stay platform-generic.
+            // "Viewfinder + sparkle": the same capture brackets as the brand
+            // mark, paired with a four-point star for the "ask a model" meaning.
+            // Brand-native, but still reads as generic AI at a glance.
             let star = |cx: f32, cy: f32, r: f32| {
                 let inner = r * 0.32;
                 path(
@@ -495,11 +494,13 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
                     true,
                 );
             };
-            // Two compound eyes echo the paper-cut mantis brand mark.
-            painter.circle_filled(pt(8.6, 11.5), 3.1 * k, color);
-            painter.circle_filled(pt(15.4, 11.5), 3.1 * k, color);
-            // Sparkle to the upper-right, clear of the eyes.
-            star(19.0, 5.0, 3.6);
+            // Small capture brackets (top-left + bottom-left corners) with a
+            // lens dot — a miniature of the app icon.
+            path(&[(3.5, 8.0), (3.5, 3.5), (8.0, 3.5)], false);
+            path(&[(3.5, 16.0), (3.5, 20.5), (8.0, 20.5)], false);
+            painter.circle_filled(pt(9.5, 12.0), 2.4 * k, color);
+            // Sparkle to the upper-right, clear of the brackets.
+            star(17.0, 7.0, 4.0);
         }
         Icon::Menu => {
             let r = 1.6 * k;
