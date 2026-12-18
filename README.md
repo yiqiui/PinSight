@@ -96,6 +96,19 @@ python3 tools/smoke_test.py --release   # process-level: MCP, AI protocols, CLI
 
 See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for module boundaries, threading and coordinate spaces, and [CONTRIBUTING.md](CONTRIBUTING.md) for the workflow.
 
+## Two repositories, one source
+
+CNB is the development home; `github.com/yiqiui/PinSight` is mirrored from it. The mirror needs one secret: a fine-grained GitHub PAT (`Contents: read/write` + `Workflows: read/write`) placed in the CNB **secret repository** (`密钥仓库`), not here:
+
+```yaml
+# cnb.cool/yiqiui/pinsight-secrets — main branch, file github-sync.yml
+GITHUB_SYNC_TOKEN: github_pat_...
+allow_slugs: yiqiui/PinSight        # only this repo's pipelines may read it
+allow_branches: main                 # and only from main
+```
+
+The file must be **flat, one key each**. A duplicated key fails the push stage before its script runs; fix the secret file, not the pipeline. Pulls from GitHub use CNB's own token, so only this one credential is needed.
+
 ## License
 
 Apache-2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
