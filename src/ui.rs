@@ -1219,6 +1219,25 @@ fn tab_fit_scale(natural_total: f32, available: f32) -> f32 {
     (available / natural_total).min(1.0)
 }
 
+/// Distribute a tab strip's leftover width evenly across its cells.
+///
+/// Nine labels only occupy ~500 px of a 720 px settings column. Leaving the
+/// remainder dead at the right edge is what makes the row look "squeezed into
+/// a corner" while the space next to it sits empty: the eye reads that gap as
+/// unfinished. Growing every cell by the same amount keeps the labels centred
+/// and uses the whole rail; at narrow widths the leftover is zero and the
+/// cells stay at their natural size.
+fn tab_cell_widths(natural: &[f32], available: f32, fit: f32) -> Vec<f32> {
+    if natural.is_empty() {
+        return Vec::new();
+    }
+    let widths: Vec<f32> = natural.iter().map(|w| w * fit).collect();
+    let used: f32 = widths.iter().sum();
+    let spare = (available - used).max(0.0);
+    let extra = spare / natural.len() as f32;
+    widths.into_iter().map(|w| w + extra).collect()
+}
+
 /// A full-width tab strip with an accent underline.
 ///
 /// Eight pill cells in a 700 px row turn into visual soup: the container plate
@@ -1266,7 +1285,7 @@ pub fn tabs<T: PartialEq + Copy>(
     let fit = tab_fit_scale(total, full);
     let font_size = base_size * fit;
     let font = egui::FontId::proportional(font_size);
-    let widths: Vec<f32> = natural.iter().map(|w| w * fit).collect();
+    let widths = tab_cell_widths(&natural, full, fit);
 
     let mut x = rect.left();
     for (i, (value, _)) in options.iter().enumerate() {
@@ -2592,5 +2611,31 @@ mod tests {
         // At the fitted scale the whole row fits.
         let scale = tab_fit_scale(810.0, 720.0);
         assert!(810.0 * scale <= 720.0 + 0.01);
+    }
+
+    #[test]
+    fn tabs_fill_the_strip_without_overflowing() {
+        // The settings rail must use the whole width; the screenshot feedback
+        // was nine labels crammed into the left half with a dead gap on the
+        // right. Cells grow evenly, keep their order, and never overflow.
+        let natural = [60.0, 70.0, 80.0, 90.0];
+        let widths = tab_cell_widths(&natural, 720.0, 1.0);
+        assert_eq!(widths.len(), 4);
+        let used: f32 = widths.iter().sum();
+        assert!((used - 720.0).abs() < 0.01, "strip must fill the rail");
+        // Every cell grew by the same amount: labels stay centred, not pushed
+        // to one side by a lopsided extra.
+        let extras: Vec<f32> = widths
+            .iter()
+            .zip(natural.iter())
+            .map(|(w, n)| w - n)
+            .collect();
+        assert!(extras.iter().all(|e| (e - extras[0]).abs() < 1e-4));
+        // Shrink-to-fit path: when the labels already overflow, no extra is
+        // handed out and the scaled row still fits exactly.
+        let fit = tab_fit_scale(810.0, 720.0);
+        let scaled = tab_cell_widths(&[810.0], 720.0, fit);
+        assert!((scaled[0] - 720.0).abs() < 0.01);
+        assert!(tab_cell_widths(&[], 720.0, 1.0).is_empty());
     }
 }
