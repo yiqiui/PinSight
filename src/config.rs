@@ -1047,6 +1047,15 @@ pub struct Hotkeys {
     /// `save_last`). Empty = unbound, so an old config keeps whatever it had.
     #[serde(default = "default_ai_last_hotkey")]
     pub ai_last: String,
+    /// Capture what is selected in the frontmost app (text / table / image).
+    /// Empty = unbound, so an old config keeps its existing bindings.
+    #[serde(default = "default_capture_selection_hotkey")]
+    pub capture_selection: String,
+}
+
+/// Default shortcut for "capture the current selection".
+fn default_capture_selection_hotkey() -> String {
+    "Ctrl+Shift+E".into()
 }
 
 /// Default shortcut for "ask the model about the last capture". F7 is free on
@@ -1095,6 +1104,7 @@ impl Hotkeys {
             Action::PickColor => &self.pick_color,
             Action::CaptureControl => &self.capture_control,
             Action::AiLast => &self.ai_last,
+            Action::CaptureSelection => &self.capture_selection,
             // Group hotkeys live on the groups, not here; the status readout
             // never needs their text.
             Action::ToggleGroup(_) => "",
@@ -1102,7 +1112,7 @@ impl Hotkeys {
     }
 
     /// Every binding in settings-row order, for conflict checks.
-    pub fn all(&self) -> [&str; 11] {
+    pub fn all(&self) -> [&str; 12] {
         [
             &self.capture_area,
             &self.capture_full,
@@ -1115,6 +1125,7 @@ impl Hotkeys {
             &self.pick_color,
             &self.capture_control,
             &self.ai_last,
+            &self.capture_selection,
         ]
     }
 }
@@ -1268,6 +1279,7 @@ impl Default for Hotkeys {
             pick_color: default_pick_color_hotkey(),
             capture_control: default_capture_control_hotkey(),
             ai_last: default_ai_last_hotkey(),
+            capture_selection: default_capture_selection_hotkey(),
         }
     }
 }

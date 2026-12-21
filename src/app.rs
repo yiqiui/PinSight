@@ -234,6 +234,8 @@ enum AreaJob {
     /// Snap the UI control under the cursor (smart / control-level capture):
     /// detect its rect, grab it, and open the editor on it.
     Control,
+    /// Capture the text / table / image selection in the frontmost app.
+    Selection(crate::selection::Selection),
 }
 
 /// Which hotkey slot the recorder writes into.
@@ -321,6 +323,8 @@ pub(crate) enum TrayCommand {
     ToggleHotkeys,
     /// Snap the UI control under the cursor (smart / control-level capture).
     CaptureControl,
+    /// Capture the current selection in the frontmost app.
+    CaptureSelection,
     /// Ask the vision model about the last capture.
     AiLast,
     /// Open the releases page in the browser.
@@ -2006,6 +2010,100 @@ impl PinSightApp {
                         }
                     }
                 }
+                AreaJob::Selection(sel) => {
+                    let result = capture::grab_physical_rect(sel.rect).map(|mut image| {
+                        if self.config.capture_pointer {
+                            capture::composite_cursor(&mut image, (sel.rect.x, sel.rect.y));
+                        }
+                        if self.config.show_cursor_effects {
+                            capture::composite_cursor_effects(
+                                &mut image,
+                                (sel.rect.x, sel.rect.y),
+                                self.config.cursor_highlight_color,
+                                self.config.cursor_ring_radius,
+                            );
+                        }
+                        image
+                    });
+                    self.restore_root(ctx);
+                    match result {
+                        Ok(image) => {
+                            let monitor = capture::monitor_at(
+                                sel.rect.x + sel.rect.w as i32 / 2,
+                                sel.rect.y + sel.rect.h as i32 / 2,
+                            )
+                            .ok()
+                            .or_else(|| capture::monitor_at_cursor().ok());
+                            let (id, name, primary) = match monitor {
+                                Some(m) => (m.id, m.name.clone(), m.primary),
+                                None => (0u32, String::new(), false),
+                            };
+                            let synthetic = crate::capture::MonitorInfo {
+                                id,
+                                name,
+                                rect: sel.rect,
+                                scale: 1.0,
+                                primary,
+                            };
+                            let palette = match self.config.theme {
+                                ThemeMode::Light => Palette::for_theme(
+                                    egui::Theme::Light,
+                                    self.config.accent,
+                                    self.config.accent_custom,
+                                ),
+                                ThemeMode::Dark => Palette::for_theme(
+                                    egui::Theme::Dark,
+                                    self.config.accent,
+                                    self.config.accent_custom,
+                                ),
+                                ThemeMode::System => Palette::for_theme(
+                                    ctx.theme(),
+                                    self.config.accent,
+                                    self.config.accent_custom,
+                                ),
+                            };
+                            let mut session = CaptureSession::new(
+                                synthetic,
+                                image,
+                                Intent::Copy,
+                                self.tr.tr,
+                                palette,
+                            );
+                            session.prefs = crate::overlay::OverlayPrefs {
+                                border_width: self.config.capture_border_width,
+                                mask_alpha: self.config.capture_mask_alpha,
+                                mask_color: self.config.capture_mask_color,
+                                anchors: self.config.capture_anchors,
+                                anchor_color: self.config.capture_anchor_color,
+                                crosshair: self.config.capture_crosshair,
+                                hints: self.config.capture_hints,
+                                esc_confirm: self.config.capture_esc_confirm,
+                                double_click: self.config.capture_double_click,
+                                middle_click: self.config.capture_middle_click,
+                                keys: self.config.app_keys.clone(),
+                                magnifier: self.config.capture_magnifier,
+                                magnifier_size: self.config.capture_magnifier_size,
+                                color_format: self.config.color_format,
+                                translate: self.config.translate.clone(),
+                                translate_proxy: crate::update::proxy_url(&self.config),
+                                ocr_export_dir: self.config.save_dir.clone(),
+                                upload_enabled: self.config.upload.enabled,
+                                ai: self.config.ai.clone(),
+                                ai_proxy: crate::update::proxy_url(&self.config),
+                            };
+                            session.selection = Some(crate::annotate::ImgRect::from_min_size(
+                                0.0,
+                                0.0,
+                                session.image.width() as f32,
+                                session.image.height() as f32,
+                            ));
+                            self.capture = Some(session);
+                        }
+                        Err(err) => {
+                            self.toast(format!("{}: {err}", self.tr.tr.capture_failed), true)
+                        }
+                    }
+                }
             }
         }
 
@@ -2748,6 +2846,12 @@ impl PinSightApp {
                     }
                     self.ai_last(ctx);
                 }
+                Action::CaptureSelection => {
+                    if blocked {
+                        continue;
+                    }
+                    self.capture_selection(ctx);
+                }
                 Action::TogglePins => self.toggle_all_pins(),
                 Action::RepeatCapture => {
                     if blocked {
@@ -2770,6 +2874,31 @@ impl PinSightApp {
                 Action::ToggleGroup(id) => self.toggle_group(id),
             }
             ctx.request_repaint();
+        }
+    }
+
+    /// Capture whatever is selected in the frontmost application. Detection
+    /// runs off-thread (UIA / AX can block) and is read-only — we never inject
+    /// Ctrl+C or touch the user's clipboard. Falls back to the active window,
+    /// then to the normal region overlay when nothing is selected.
+    fn capture_selection(&mut self, ctx: &egui::Context) {
+        if self.busy_with_capture() {
+            self.toast(self.tr.tr.capture_in_progress, true);
+            return;
+        }
+        match crate::selection::selection_around_cursor() {
+            Some(sel) => {
+                tracing::debug!(
+                    kind = ?sel.kind,
+                    x = sel.rect.x,
+                    y = sel.rect.y,
+                    w = sel.rect.w,
+                    h = sel.rect.h,
+                    "selection capture detected"
+                );
+                self.start_pending(AreaJob::Selection(sel), ctx)
+            }
+            None => self.begin_area(Intent::Copy, ctx),
         }
     }
 
@@ -4413,6 +4542,11 @@ impl PinSightApp {
                 command: TrayCommand::CaptureControl,
             },
             TrayItem::Command {
+                id: 24,
+                label: row(t.tray_capture_selection, &hk.capture_selection),
+                command: TrayCommand::CaptureSelection,
+            },
+            TrayItem::Command {
                 id: 3,
                 label: row(t.tray_pin_clipboard, &hk.pin_clipboard),
                 command: TrayCommand::PinClipboard,
@@ -4619,6 +4753,12 @@ impl PinSightApp {
                         continue;
                     }
                     self.start_pending(AreaJob::Control, ctx)
+                }
+                TrayCommand::CaptureSelection => {
+                    if blocked || ui_opened_this_batch {
+                        continue;
+                    }
+                    self.capture_selection(ctx)
                 }
                 TrayCommand::PinClipboard => self.pin_clipboard(),
                 TrayCommand::LongCapture => {
@@ -6599,10 +6739,10 @@ impl PinSightApp {
                 ui.add_space(14.0);
 
                 // ---- secondary tiles, grouped by job -------------------
-                // Even counts per group (4 + 2) so no group ever ends on an
+                // Even counts per group (6 + 2) so no group ever ends on an
                 // orphan card — the old 7-tile flat grid always did.
                 let mut clicked: Option<TileAction> = None;
-                let start_specs: [(Icon, &'static str, &'static str, String, TileAction); 4] = [
+                let start_specs: [(Icon, &'static str, &'static str, String, TileAction); 6] = [
                     (
                         Icon::Monitor,
                         t.act_full_title,
@@ -6634,6 +6774,20 @@ impl PinSightApp {
                         t.act_window_desc,
                         String::new(),
                         TileAction::WindowPicker,
+                    ),
+                    (
+                        Icon::Type,
+                        t.act_selection_title,
+                        t.act_selection_desc,
+                        hk.capture_selection.clone(),
+                        TileAction::CaptureSelection,
+                    ),
+                    (
+                        Icon::Copy,
+                        t.act_repeat_title,
+                        t.act_repeat_desc,
+                        hk.repeat_capture.clone(),
+                        TileAction::RepeatArea,
                     ),
                 ];
                 let tool_specs: [(Icon, &'static str, &'static str, String, TileAction); 2] = [
@@ -6689,6 +6843,8 @@ impl PinSightApp {
                 if let Some(action) = clicked {
                     match action {
                         TileAction::CaptureFull => self.begin_full_copy(&ctx),
+                        TileAction::CaptureSelection => self.capture_selection(&ctx),
+                        TileAction::RepeatArea => self.repeat_capture(RepeatAction::Copy, &ctx),
                         TileAction::PinClipboard => self.pin_clipboard(),
                         TileAction::LongShot => self.begin_area(Intent::LongShot, &ctx),
                         TileAction::Record => {
@@ -10965,8 +11121,9 @@ impl PinSightApp {
                 self.hotkeys.failure_for(Action::PickColor),
                 self.hotkeys.failure_for(Action::CaptureControl),
                 self.hotkeys.failure_for(Action::AiLast),
+                self.hotkeys.failure_for(Action::CaptureSelection),
             ];
-            let fields: [(&mut String, &str); 11] = [
+            let fields: [(&mut String, &str); 12] = [
                 (&mut self.hotkey_draft.capture_area, t.hk_capture_area),
                 (&mut self.hotkey_draft.capture_full, t.hk_capture_full),
                 (&mut self.hotkey_draft.pin_clipboard, t.hk_pin_clipboard),
@@ -10978,6 +11135,10 @@ impl PinSightApp {
                 (&mut self.hotkey_draft.pick_color, t.hk_pick_color),
                 (&mut self.hotkey_draft.capture_control, t.hk_capture_control),
                 (&mut self.hotkey_draft.ai_last, t.hk_ai_last),
+                (
+                    &mut self.hotkey_draft.capture_selection,
+                    t.hk_capture_selection,
+                ),
             ];
 
             // Set inside the closure (which already holds `&mut self`) and
@@ -11216,6 +11377,7 @@ impl PinSightApp {
                     8 => &mut self.hotkey_draft.pick_color,
                     9 => &mut self.hotkey_draft.capture_control,
                     10 => &mut self.hotkey_draft.ai_last,
+                    11 => &mut self.hotkey_draft.capture_selection,
                     _ => &mut self.hotkey_draft.capture_area,
                 };
                 *field = text;
@@ -11606,6 +11768,8 @@ impl PinSightApp {
 #[allow(dead_code)] // SaveLast is reachable through the tray/hotkey paths
 enum TileAction {
     CaptureFull,
+    CaptureSelection,
+    RepeatArea,
     PinClipboard,
     LongShot,
     Record,

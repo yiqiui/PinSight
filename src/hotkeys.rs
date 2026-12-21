@@ -81,6 +81,8 @@ pub enum Action {
     /// Ask the vision model about the last capture (AI-era counterpart of
     /// `SaveLast`).
     AiLast,
+    /// Capture the selection in the frontmost app (text / table / image).
+    CaptureSelection,
     /// Toggle one pin group's visibility; the payload is the group id.
     ToggleGroup(u32),
 }
@@ -174,6 +176,7 @@ impl Hotkeys {
             (&config.pick_color, Action::PickColor),
             (&config.capture_control, Action::CaptureControl),
             (&config.ai_last, Action::AiLast),
+            (&config.capture_selection, Action::CaptureSelection),
         ];
         // Per-group visibility toggles: one action per bound group, carrying
         // the group id so the handler knows which set of pins to flip.
