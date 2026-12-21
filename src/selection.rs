@@ -86,7 +86,7 @@ fn detect() -> Option<Selection> {
     // it as MTA (the same pattern `snap.rs` uses for control hit-testing).
     let initialized = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
     let result = windows_text_selection()
-        .or_else(|| windows_focused_control())
+        .or_else(windows_focused_control)
         .or_else(|| {
             crate::snap::control_rect_at(
                 crate::snap::cursor_pos()?,
@@ -313,9 +313,21 @@ fn ax_selection() -> Option<PhysRect> {
 
     #[repr(C)]
     #[derive(Clone, Copy, Default)]
+    struct CGPoint {
+        x: f64,
+        y: f64,
+    }
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct CGSize {
+        width: f64,
+        height: f64,
+    }
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
     struct CGRect {
-        origin: (f64, f64),
-        size: (f64, f64),
+        origin: CGPoint,
+        size: CGSize,
     }
 
     #[link(name = "ApplicationServices", kind = "framework")]
@@ -332,10 +344,6 @@ fn ax_selection() -> Option<PhysRect> {
         fn CFArrayGetCount(arr: CF) -> isize;
         fn CFArrayGetValueAtIndex(arr: CF, i: isize) -> CF;
         fn CFRelease(cf: CF);
-        fn CGRectGetMinX(r: *const CGRect) -> f64;
-        fn CGRectGetMinY(r: *const CGRect) -> f64;
-        fn CGRectGetWidth(r: *const CGRect) -> f64;
-        fn CGRectGetHeight(r: *const CGRect) -> f64;
     }
 
     unsafe fn range_to_rect(element: CF, value: CF) -> Option<PhysRect> {
@@ -353,12 +361,12 @@ fn ax_selection() -> Option<PhysRect> {
         if err != 0 || bounds.is_null() {
             return None;
         }
-        let r = bounds as *const CGRect;
+        let r = &*(bounds as *const CGRect);
         let rect = PhysRect {
-            x: r.origin.0.round() as i32,
-            y: r.origin.1.round() as i32,
-            w: r.size.0.round().max(0.0) as u32,
-            h: r.size.1.round().max(0.0) as u32,
+            x: r.origin.x.round() as i32,
+            y: r.origin.y.round() as i32,
+            w: r.size.width.round().max(0.0) as u32,
+            h: r.size.height.round().max(0.0) as u32,
         };
         CFRelease(bounds);
         Some(rect)
@@ -458,6 +466,23 @@ mod tests {
         };
         let u = union_rects([a, b]).unwrap();
         assert_eq!((u.x, u.y, u.w, u.h), (10, 20, 80, 35));
+    }
+
+    #[test]
+    fn union_rejects_zero_sized_result() {
+        let a = PhysRect {
+            x: 10,
+            y: 20,
+            w: 20,
+            h: 10,
+        };
+        let b = PhysRect {
+            x: 30,
+            y: 20,
+            w: 0,
+            h: 10,
+        };
+        assert_eq!(union_rects([a, b]).unwrap().w, 20);
     }
 
     #[test]
