@@ -237,7 +237,7 @@ fn macos_ax_rect(cursor: (i32, i32), level: ControlLevel) -> Option<PhysRect> {
 /// grant the app Accessibility permission; when it is denied the calls return
 /// an error and the cross-platform fallback takes over.
 #[cfg(target_os = "macos")]
-mod ax {
+pub(crate) mod ax {
     use core::ffi::{c_char, c_void};
 
     /// Any CF/AX object reference, as used by these C APIs.
@@ -290,7 +290,7 @@ mod ax {
 
     /// Look up an exported CFStringRef constant by name. Returns `None` when
     /// the framework cannot be opened or the symbol is missing.
-    fn ax_constant(name: &str) -> Option<CF> {
+    pub(crate) fn ax_constant(name: &str) -> Option<CF> {
         const FRAMEWORK: &[u8] =
             b"/System/Library/Frameworks/ApplicationServices.framework/Versions/Current/ApplicationServices\0";
         static HANDLE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
@@ -314,7 +314,7 @@ mod ax {
     /// Create a CFString from a Rust string. Leaks intentionally: these are a
     /// handful of fixed attribute-name strings per capture action, and the
     /// release churn is not worth the unsafe bookkeeping on a one-shot path.
-    fn cf_str(s: &str) -> CF {
+    pub(crate) fn cf_str(s: &str) -> CF {
         let mut bytes = s.as_bytes().to_vec();
         bytes.push(0);
         unsafe { CFStringCreateWithCString(std::ptr::null_mut(), bytes.as_ptr(), K_CF_STRING_UTF8) }

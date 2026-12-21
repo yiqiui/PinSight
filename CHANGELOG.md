@@ -4,6 +4,11 @@ All notable changes to PinSight are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **Selection capture hotkey / 选区截图快捷键**: New global shortcut `Ctrl+Shift+E` (also on the home page and in the tray) grabs what you already selected in the frontmost app — highlighted text, a cell range in a spreadsheet, or a selected image — without re-dragging a rectangle. Windows reads native UI Automation text ranges and selected table cells, macOS reads the Accessibility selected-text ranges, and both fall back to the focused control. It is read-only (no synthetic Ctrl+C, clipboard untouched) and falls back to a normal region capture when nothing is selected. Fully rebindable in Settings → Controls, localised in all 7 languages. / 新增全局快捷键 `Ctrl+Shift+E`（首页与托盘也有入口），直接截取当前应用里已选中的内容——高亮文字、电子表格的单元格区域、选中的图片——无需重新拖框。Windows 读取原生 UI Automation 文本范围与选中表格单元格，macOS 读取辅助功能选中文本范围，二者都会回退到聚焦控件。全程只读（不模拟 Ctrl+C、不碰剪贴板），没有选中内容时回退到普通区域截图。可在设置→控制中重录，7 种语言全部本地化。
+
 ## [0.15.0] - 2026-12-18
 
 > **EN:** v0.15.0 is the UI-and-capability release: a calm new icon and a custom title bar, annotation layer management, three AI wire protocols (Claude / Gemini / OpenAI-compatible), headless MCP + Docker, native Linux packages, and a long tail of polish, security and sync fixes. Everything listed below shipped in this build.
