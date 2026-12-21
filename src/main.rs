@@ -61,6 +61,7 @@ mod pin_viewport;
 mod qr;
 mod record;
 mod security;
+mod selection;
 mod single_instance;
 mod snap;
 mod startup;

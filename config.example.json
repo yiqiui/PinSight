@@ -10,7 +10,8 @@
     "repeat_capture": "Ctrl+Shift+P",
     "pick_color": "Ctrl+Shift+K",
     "capture_control": "Ctrl+Shift+J",
-    "ai_last": "Ctrl+Shift+I"
+    "ai_last": "Ctrl+Shift+I",
+    "capture_selection": "Ctrl+Shift+E"
   },
   "save_dir": "C:\\Users\\you\\Pictures\\PinSight",
   "name_template": "PinSight_$yyyy-MM-dd_HH-mm-ss$",
