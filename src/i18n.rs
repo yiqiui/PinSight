@@ -301,6 +301,10 @@ strings! {
     capture_subtitle { en: "Capture, understand, act.", zh: "截取、理解、行动。", tw: "擷取、理解、行動。", ja: "撮る、理解する、動く。", ko: "캡처하고, 이해하고, 행동하세요.", fr: "Capturer, comprendre, agir.", de: "Aufnehmen, verstehen, handeln." }
     act_area_title { en: "Capture area", zh: "区域截图", tw: "區域截圖", ja: "範囲を撮影", ko: "영역 캡처", fr: "Capturer une zone", de: "Bereich aufnehmen" }
     act_area_desc { en: "Drag a region, get the shot", zh: "拖拽选区，立刻拿到图", tw: "拖曳選區，立刻拿到圖", ja: "範囲をドラッグして撮影", ko: "영역을 드래그해 바로 캡처", fr: "Tracer une zone, capturer", de: "Bereich ziehen, Aufnahme erhalten" }
+    act_selection_title { en: "Capture selection", zh: "选区截图", tw: "選區截圖", ja: "選択範囲を撮影", ko: "선택 영역 캡처", fr: "Capturer la sélection", de: "Auswahl aufnehmen" }
+    act_selection_desc { en: "Snap text, a table or an image you selected", zh: "截取已选中的文字、表格或图片", tw: "擷取已選取的文字、表格或圖片", ja: "選択した文字・表・画像を撮影", ko: "선택한 텍스트·표·이미지 캡처", fr: "Capturer le texte, le tableau ou l'image sélectionné", de: "Ausgewählten Text, Tabelle oder Bild aufnehmen" }
+    act_repeat_title { en: "Repeat last area", zh: "重复上次区域", tw: "重複上次區域", ja: "前回の範囲を再取得", ko: "마지막 영역 반복", fr: "Répéter la dernière zone", de: "Letzten Bereich wiederholen" }
+    act_repeat_desc { en: "Grab the same area again and copy it", zh: "再次截取同一区域并复制", tw: "再次擷取同一區域並複製", ja: "同じ範囲をもう一度撮影してコピー", ko: "같은 영역을 다시 캡처해 복사", fr: "Reprendre la même zone et copier", de: "Denselben Bereich erneut aufnehmen und kopieren" }
     act_window_title { en: "Capture window", zh: "窗口截图", tw: "視窗截圖", ja: "ウィンドウを撮影", ko: "창 캡처", fr: "Capturer une fenêtre", de: "Fenster aufnehmen" }
     act_window_desc { en: "Pick a top-level window to capture", zh: "从列表中选择一个窗口", tw: "從清單中選擇一個視窗", ja: "一覧からウィンドウを選択", ko: "목록에서 창을 선택", fr: "Choisir une fenêtre", de: "Ein Fenster auswählen" }
     window_picker_title { en: "Pick a window", zh: "选择窗口", tw: "選擇視窗", ja: "ウィンドウを選択", ko: "창 선택", fr: "Choisir une fenêtre", de: "Fenster wählen" }
@@ -409,6 +413,7 @@ strings! {
     hk_pick_color { en: "Colour picker", zh: "取色", tw: "取色", ja: "カラー選択", ko: "색상 추출", fr: "Pipette de couleur", de: "Farbpipette" }
     hk_capture_control { en: "Capture control", zh: "控件截图", tw: "控制項截圖", ja: "コントロール撮影", ko: "컨트롤 캡처", fr: "Capturer un contrôle", de: "Steuerelement aufnehmen" }
     hk_ai_last { en: "Ask AI about the last capture", zh: "AI 解读最近截图", tw: "AI 解讀最近截圖", ja: "最後の撮影を AI に聞く", ko: "마지막 캡처를 AI로 분석", fr: "Demander à l'IA la dernière capture", de: "KI zum letzten Aufnahme fragen" }
+    hk_capture_selection { en: "Capture selection", zh: "选区截图", tw: "選區截圖", ja: "選択範囲を撮影", ko: "선택 영역 캡처", fr: "Capturer la sélection", de: "Auswahl aufnehmen" }
     hk_group_hotkey { en: "Group hotkey", zh: "分组热键", tw: "分組熱鍵", ja: "グループ ホットキー", ko: "그룹 단축키", fr: "Raccourci du groupe", de: "Gruppen-Kürzel" }
     tray_repeat_last { en: "Repeat last area", zh: "重复上次区域", tw: "重複上次區域", ja: "前回の範囲を再取得", ko: "마지막 영역 반복", fr: "Répéter la dernière zone", de: "Letzten Bereich wiederholen" }
     tray_repeat_copy { en: "Copy", zh: "复制", tw: "複製", ja: "コピー", ko: "복사", fr: "Copier", de: "Kopieren" }
@@ -838,6 +843,7 @@ strings! {
     tray_capture_area { en: "Capture area", zh: "区域截图", tw: "區域截圖", ja: "範囲を撮影", ko: "영역 캡처", fr: "Capturer une zone", de: "Bereich aufnehmen" }
     tray_capture_full { en: "Full screen", zh: "全屏截图", tw: "全螢幕截圖", ja: "全画面", ko: "전체 화면", fr: "Plein écran", de: "Ganzer Bildschirm" }
     tray_capture_control { en: "Capture control", zh: "控件截图", tw: "控制項截圖", ja: "コントロール撮影", ko: "컨트롤 캡처", fr: "Capturer un contrôle", de: "Steuerelement aufnehmen" }
+    tray_capture_selection { en: "Capture selection", zh: "选区截图", tw: "選區截圖", ja: "選択範囲を撮影", ko: "선택 영역 캡처", fr: "Capturer la sélection", de: "Auswahl aufnehmen" }
     tray_ai_last { en: "Ask AI about the last capture", zh: "AI 解读最近截图", tw: "AI 解讀最近截圖", ja: "最後の撮影を AI に聞く", ko: "마지막 캡처를 AI로 분석", fr: "Demander à l'IA la dernière capture", de: "KI zum letzten Aufnahme fragen" }
     tray_pin_clipboard { en: "Pin clipboard", zh: "贴图剪贴板", tw: "貼圖剪貼簿", ja: "クリップボード固定", ko: "클립보드 고정", fr: "Épingler le presse-papiers", de: "Zwischenablage anheften" }
     tray_long_capture { en: "Scroll capture", zh: "长截图", tw: "長截圖", ja: "スクロール撮影", ko: "스크롤 캡처", fr: "Capture défilante", de: "Scroll-Aufnahme" }

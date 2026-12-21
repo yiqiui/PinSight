@@ -52,7 +52,7 @@ Pins survive a restart and snap to screen edges; double-click a voice pin to pla
 
 | | |
 |---|---|
-| **Capture** | Region / fullscreen / window / control-level (`Ctrl+Shift+J`) / scroll-stitch long capture (vertical + horizontal) |
+| **Capture** | Region / fullscreen / window / **selection** (`Ctrl+Shift+E`, text / table / image) / control-level (`Ctrl+Shift+J`) / scroll-stitch long capture (vertical + horizontal) |
 | **Annotate** | Rectangle, ellipse, arrow, line, pen, highlighter, mosaic, text, numbered steps, measure, lasso, undo/redo, **layer management (visibility / lock / order)** |
 | **Act on it** | Pin to screen (groups, hotkeys, click-through), OCR, translate, upload (local/HTTP), colour picker, QR scan |
 | **AI** | "Ask AI" on the screenshot via OpenAI-compatible / Claude / Gemini, in-editor follow-up, CLI and MCP `ai_analyze` |
