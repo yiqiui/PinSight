@@ -5,7 +5,7 @@
 
 **A native, AI-ready screenshot workbench — capture, annotate, pin, record, understand. No WebView.**
 
-[![Release](https://img.shields.io/badge/release-v0.15.0-2EA043)](https://github.com/yiqiui/PinSight/releases)
+[![Release](https://img.shields.io/badge/release-v0.1.5-2EA043)](https://github.com/yiqiui/PinSight/releases)
 [![License](https://img.shields.io/badge/license-Apache--2.0-2EA043)](LICENSE)
 [![Rust](https://img.shields.io/badge/Rust-1.85%2B-000?logo=rust)](https://www.rust-lang.org)
 [![Build](https://img.shields.io/github/actions/workflow/status/yiqiui/PinSight/ci.yml?label=build&logo=github)](https://github.com/yiqiui/PinSight/actions/workflows/ci.yml)
@@ -63,7 +63,7 @@ Full capability and configuration details live in [`docs/ARCHITECTURE.md`](docs/
 
 ## How we compare
 
-Indicative figures for typical desktop screenshot tools on Windows x64 (idle / cold start; "full" means the feature exists natively). PinSight values are measured from this build (v0.15.0); others are representative published/observed values and will vary by version.
+Indicative figures for typical desktop screenshot tools on Windows x64 (idle / cold start; "full" means the feature exists natively). PinSight values are measured from this build (v0.1.5); others are representative published/observed values and will vary by version.
 
 | Product | Install size | Idle RAM | Idle CPU | Capture | Annotate | Long shot | Record | OCR | Pin board | MCP / AI | Open source |
 |---|---:|---:|---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
