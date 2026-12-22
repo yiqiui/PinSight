@@ -5,7 +5,7 @@
 
 **原生、面向 AI 的截图工作台——截取、标注、贴图、录屏、理解。无 WebView。**
 
-[![Release](https://img.shields.io/badge/release-v0.15.0-2EA043)](https://github.com/yiqiui/PinSight/releases)
+[![Release](https://img.shields.io/badge/release-v0.1.5-2EA043)](https://github.com/yiqiui/PinSight/releases)
 [![License](https://img.shields.io/badge/license-Apache--2.0-2EA043)](LICENSE)
 [![Rust](https://img.shields.io/badge/Rust-1.85%2B-000?logo=rust)](https://www.rust-lang.org)
 [![Build](https://img.shields.io/github/actions/workflow/status/yiqiui/PinSight/ci.yml?label=build&logo=github)](https://github.com/yiqiui/PinSight/actions/workflows/ci.yml)
