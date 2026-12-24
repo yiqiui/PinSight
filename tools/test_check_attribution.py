@@ -59,6 +59,7 @@ def commit(
 
 def guard(work: str, *args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
     run_env = {k: v for k, v in os.environ.items() if not k.startswith("CNB_")}
+    run_env.update(SAFE_IDENTITY)
     if env:
         run_env.update(env)
     return subprocess.run(
