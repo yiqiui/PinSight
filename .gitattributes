@@ -7,5 +7,6 @@
 scripts/*.ps1      linguist-detectable=false
 scripts/*.py       linguist-detectable=false
 tools/*.py         linguist-detectable=false
+.githooks/*        text eol=lf
 packaging/*.iss    linguist-detectable=false
 packaging/*.isl    linguist-detectable=false

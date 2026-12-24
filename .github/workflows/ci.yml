@@ -52,6 +52,49 @@ jobs:
         # target/debug/pinsight to pick up.
         run: python tools/smoke_test.py --release
 
+  attribution:
+    name: Commit attribution guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Self-test attribution guard
+        run: python3 tools/test_check_attribution.py
+
+      - name: Reject AI commit attribution
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_AFTER: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          case "$EVENT_NAME" in
+            pull_request)
+              if [ -n "$PR_BASE" ] && git cat-file -e "${PR_BASE}^{commit}" 2>/dev/null; then
+                python3 tools/check_attribution.py --range "${PR_BASE}..HEAD"
+              else
+                python3 tools/check_attribution.py --rev HEAD
+              fi
+              ;;
+            push)
+              if [ -n "$PUSH_BEFORE" ] \
+                 && [ "$PUSH_BEFORE" != "0000000000000000000000000000000000000000" ] \
+                 && git cat-file -e "${PUSH_BEFORE}^{commit}" 2>/dev/null; then
+                python3 tools/check_attribution.py --range "${PUSH_BEFORE}..${PUSH_AFTER}"
+              else
+                python3 tools/check_attribution.py --rev "${PUSH_AFTER}"
+              fi
+              ;;
+            *)
+              python3 tools/check_attribution.py --rev HEAD
+              ;;
+          esac
+
   # Ask the CNB pipeline to pull this commit right now.
   #
   # CNB is the only side that can drive the mirror (it holds GITHUB_SYNC_TOKEN),
