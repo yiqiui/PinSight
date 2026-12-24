@@ -58,6 +58,9 @@ Thumbs.db
 # Runs in CI (`.cnb.yml`), not a one-off probe.
 !/tools/sync_mirror.py
 !/tools/test_sync_mirror.py
+# Commit attribution hook and CI guard.
+!/tools/check_attribution.py
+!/tools/test_check_attribution.py
 # The process-level smoke test both CI pipelines run.
 !/tools/smoke_test.py
 

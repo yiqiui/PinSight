@@ -1,0 +1,11 @@
+#!/bin/sh
+# Reject AI commit attribution at commit time.
+# Enable once per clone: git config core.hooksPath .githooks
+set -e
+root="$(git rev-parse --show-toplevel)"
+if command -v python3 >/dev/null 2>&1; then
+  py=python3
+else
+  py=python
+fi
+exec "$py" "$root/tools/check_attribution.py" --message-file "$1"
